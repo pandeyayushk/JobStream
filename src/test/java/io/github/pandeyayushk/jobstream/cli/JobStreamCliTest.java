@@ -54,6 +54,7 @@ class JobStreamCliTest {
         assertTrue(help.contains("queue"));
         assertTrue(help.contains("worker"));
         assertTrue(help.contains("dlq"));
+        assertTrue(help.contains("api"));
     }
 
     @Test

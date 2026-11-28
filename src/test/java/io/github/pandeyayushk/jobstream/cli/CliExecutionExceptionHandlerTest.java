@@ -18,7 +18,7 @@ class CliExecutionExceptionHandlerTest {
     }
 
     @Test
-    void mapsJedisFailuresToRedisConnectionMessage() {
+    void mapsJedisFailuresToSanitizedRedisConnectionMessage() {
         String message = CliExecutionExceptionHandler.userMessage(
                 new RuntimeException(
                         "Failed to get queue size",
@@ -26,9 +26,7 @@ class CliExecutionExceptionHandlerTest {
                 )
         );
 
-        assertTrue(message.startsWith("Unable to connect to Redis"));
-        assertTrue(message.contains("Connection refused"));
-        org.junit.jupiter.api.Assertions.assertFalse(message.contains("Failed to get queue size"));
+        assertEquals("Unable to connect to Redis.", message);
     }
 
     @Test
@@ -40,7 +38,7 @@ class CliExecutionExceptionHandlerTest {
                 )
         );
 
-        assertEquals("Unable to connect to Redis: Connection timed out", message);
+        assertEquals("Unable to connect to Redis.", message);
     }
 
     @Test
@@ -49,7 +47,7 @@ class CliExecutionExceptionHandlerTest {
                 new JedisConnectionException("Network unreachable")
         );
 
-        assertEquals("Unable to connect to Redis: Network unreachable", message);
+        assertEquals("Unable to connect to Redis.", message);
     }
 
     @Test
@@ -62,6 +60,16 @@ class CliExecutionExceptionHandlerTest {
         );
 
         assertEquals("Unable to connect to Redis.", message);
+    }
+
+    @Test
+    void neverIncludesCredentialLikeRedisFailureDetails() {
+        String message = CliExecutionExceptionHandler.userMessage(
+                new JedisConnectionException("AUTH failed for password=do-not-print")
+        );
+
+        assertEquals("Unable to connect to Redis.", message);
+        org.junit.jupiter.api.Assertions.assertFalse(message.contains("do-not-print"));
     }
 
     @Test

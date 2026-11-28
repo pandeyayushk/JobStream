@@ -29,12 +29,16 @@ public class RedisJobSubmissionStore implements JobSubmissionStore {
             local sequenceType = redis.call('TYPE', KEYS[3]).ok
             local queueType = redis.call('TYPE', KEYS[4]).ok
             local membersType = redis.call('TYPE', KEYS[5]).ok
+            local registryType = redis.call('TYPE', KEYS[6]).ok
             if (oldStatusType ~= 'none' and oldStatusType ~= 'set') or
                (newStatusType ~= 'none' and newStatusType ~= 'set') or
                (sequenceType ~= 'none' and sequenceType ~= 'stream') or
                (queueType ~= 'none' and queueType ~= 'zset') or
-               (membersType ~= 'none' and membersType ~= 'hash') then return -2 end
+               (membersType ~= 'none' and membersType ~= 'hash') or
+               (registryType ~= 'none' and registryType ~= 'set') then return -2 end
 
+            -- Register first so an insertion failure cannot leave an undiscoverable queue.
+            redis.call('SADD', KEYS[6], ARGV[6])
             redis.call('SET', KEYS[1], ARGV[1])
             redis.call('SREM', oldStatusKey, ARGV[2])
             redis.call('SADD', KEYS[2], ARGV[2])
@@ -56,10 +60,16 @@ public class RedisJobSubmissionStore implements JobSubmissionStore {
 
     private final RedisClient client;
     private final JobSerializer serializer;
+    private final String queueRegistryKey;
 
     public RedisJobSubmissionStore(RedisClient client, JobSerializer serializer) {
+        this(client, serializer, RedisQueueRegistry.REDIS_KEY);
+    }
+
+    RedisJobSubmissionStore(RedisClient client, JobSerializer serializer, String queueRegistryKey) {
         this.client = Objects.requireNonNull(client, "RedisClient cannot be null");
         this.serializer = Objects.requireNonNull(serializer, "JobSerializer cannot be null");
+        this.queueRegistryKey = Objects.requireNonNull(queueRegistryKey, "Queue registry key cannot be null");
     }
 
     @Override
@@ -90,14 +100,16 @@ public class RedisJobSubmissionStore implements JobSubmissionStore {
                             queuedStatusKey,
                             RedisPriorityQueueStore.sequenceKey(queueName),
                             RedisPriorityQueueStore.queueKey(queueName),
-                            RedisPriorityQueueStore.membersKey(queueName)
+                            RedisPriorityQueueStore.membersKey(queueName),
+                            queueRegistryKey
                     ),
                     List.of(
                             json,
                             queuedJob.id().toString(),
                             Long.toString(originalJob.revision()),
                             Integer.toString(queuedJob.priority()),
-                            originalJob.status().name()
+                            originalJob.status().name(),
+                            queueName
                     )
             );
             // The script checks the revision and all types before mutation.

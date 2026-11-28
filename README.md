@@ -16,7 +16,7 @@ The project is being built incrementally, phase by phase, with thorough document
 - Java 21 LTS, Maven, JUnit 5
 - Application entry point: `io.github.pandeyayushk.jobstream.Main`
 - Domain model: `JobId`, `JobStatus`, `Payload`, and `Job`
-- JSON serialization via Jackson Databind 3.2.2, without Jackson annotations on domain classes
+- JSON serialization via Jackson Databind 3.3.0, without Jackson annotations on domain classes
 - Redis persistence via Jedis 8.0.1 `RedisClient`, with authoritative job records and secondary status indexes
 - Numeric priority queueing via `JobQueue`, `RedisJobQueue`, and `RedisPriorityQueueStore`; Redis Sorted Sets order higher integer priorities first, with FIFO order for equal priorities
 - Durable delayed scheduling via `JobScheduler` and `RedisJobScheduler`; scheduler indexes store JobIds and destination queue names while Job records remain authoritative
@@ -32,7 +32,7 @@ The project is being built incrementally, phase by phase, with thorough document
 - Redis Dead-Letter Queue (DLQ), failure handling, inspection, purge, and manual requeue
 - Picocli command-line interface for job submission/status, queue inspection, worker listing, and DLQ operations
 
-Phases 0-8 infrastructure are complete. Phase 8 integrations that connect Worker retry backoff, CLI scheduling options, and production poller lifecycle remain deferred. Observability/API (Phase 9) and deployment/hardening (Phase 10) are planned.
+Phases 0-9 are implemented. Phase 9 includes the runnable HTTP API command, live/ready health checks, startup queue-registry backfill, management endpoints, and JSON `/metrics` with process-local counters and Redis-backed gauges. Phase 10 deployment/runtime work remains planned. Worker retry scheduling, priority/delayed CLI submission flags, a production Worker runtime, and scheduler-poller bootstrap remain future work.
 
 ## Technology Stack
 
@@ -41,9 +41,10 @@ Phases 0-8 infrastructure are complete. Phase 8 integrations that connect Worker
 | Language | Java 21 LTS |
 | Build System | Apache Maven |
 | Testing | JUnit 5 |
-| Serialization | Jackson Databind 3.2.2 |
+| Serialization | Jackson Databind 3.3.0 |
 | Persistence | Redis via Jedis 8.0.1 |
-| Queue Backend | Redis Sorted Sets for priority queues; Redis Lists for legacy queue migration and the DLQ |
+| HTTP server | JDK `com.sun.net.httpserver.HttpServer` |
+| Queue Backend | Redis Sorted Sets for priority queues; Redis Set for queue-name registry; Redis Lists for legacy queue migration and the DLQ |
 
 ## Requirements
 
@@ -87,6 +88,25 @@ mvn package
 ```
 
 The shell connects to Redis at `localhost:6379` by default. The one-shot Picocli commands remain available by passing arguments, for example `java -jar target/jobstream-1.0-SNAPSHOT.jar --help`. To run `js.bat` from any directory, add the JobStream project directory to your Windows `PATH`. For the current PowerShell session, use `$env:Path += ";C:\path\to\JobStream"`; replace the example with the actual project directory. For a persistent entry, add that directory under **Environment Variables > Path** in Windows Settings.
+
+### HTTP API
+
+Start the API from the packaged executable JAR:
+
+```powershell
+java -jar target/jobstream-1.0-SNAPSHOT.jar api
+```
+
+The API binds to `127.0.0.1:8080` by default. Set Redis host and port with the existing root options (before `api`), and set `JOBSTREAM_REDIS_PASSWORD` in the process environment when Redis requires authentication:
+
+```powershell
+$env:JOBSTREAM_REDIS_PASSWORD = "your-secret"
+java -jar target/jobstream-1.0-SNAPSHOT.jar --host redis.internal --port 6379 api --bind-address 127.0.0.1 --api-port 8080
+```
+
+Use `api --help` to see API options. Non-loopback binding requires the explicit `--allow-remote` option and prints a warning. The API has no built-in authentication; remote deployments require a trusted authenticated proxy or equivalent network controls. API counters are process-local. A separate worker process would maintain independent counters; no production Worker runtime is currently composed by this application.
+
+At API startup, the application scans legacy active-queue List keys and priority-queue Sorted Set keys to backfill `jobstream:queues` before accepting requests. New active queue insertions register names atomically. The scheduler poller and a production Worker runtime are not started by this command.
 
 ## Documentation
 

@@ -20,11 +20,7 @@ final class CliExecutionExceptionHandler implements IExecutionExceptionHandler {
     static String userMessage(Throwable throwable) {
         JedisException redisFailure = findRedisFailure(throwable);
         if (redisFailure != null) {
-            String detail = firstMessage(redisFailure);
-            if (detail == null || detail.isBlank()) {
-                return "Unable to connect to Redis.";
-            }
-            return "Unable to connect to Redis: " + detail;
+            return "Unable to connect to Redis.";
         }
 
         String message = firstMessage(throwable);

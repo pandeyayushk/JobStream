@@ -86,14 +86,17 @@ public final class RedisSchedulerPoller implements SchedulerPoller {
                not compatible(KEYS[5], 'set') or
                not compatible(KEYS[6], 'stream') or
                not compatible(KEYS[7], 'zset') or
-               not compatible(KEYS[8], 'hash') then return -1 end
+               not compatible(KEYS[8], 'hash') or
+               not compatible(KEYS[9], 'set') then return -1 end
 
+            -- Register first so a failed release cannot leave an undiscoverable queue.
+            redis.call('SADD', KEYS[9], target)
             redis.call('SET', KEYS[3], ARGV[6])
             redis.call('SREM', KEYS[4], id)
             redis.call('SADD', KEYS[5], id)
             redis.call('ZREM', KEYS[1], id)
             redis.call('HDEL', KEYS[2], id)
-            enqueuePriority(KEYS[6], KEYS[7], KEYS[8], id, tonumber(ARGV[7]))
+            enqueuePriority(KEYS[6], KEYS[7], KEYS[8], KEYS[9], target, id, tonumber(ARGV[7]))
             return 1
             """;
 
@@ -120,6 +123,7 @@ public final class RedisSchedulerPoller implements SchedulerPoller {
     private final String targetsKey;
     private final String cursorKey;
     private final Runnable beforeRelease;
+    private final String queueRegistryKey;
 
     public RedisSchedulerPoller(RedisClient client, JobSerializer serializer) {
         this(client, serializer, Clock.systemUTC());
@@ -139,6 +143,20 @@ public final class RedisSchedulerPoller implements SchedulerPoller {
             String cursorKey,
             Runnable beforeRelease
     ) {
+        this(client, serializer, clock, scheduledKey, targetsKey, cursorKey,
+                beforeRelease, RedisPriorityQueueStore.queueRegistryKey());
+    }
+
+    RedisSchedulerPoller(
+            RedisClient client,
+            JobSerializer serializer,
+            Clock clock,
+            String scheduledKey,
+            String targetsKey,
+            String cursorKey,
+            Runnable beforeRelease,
+            String queueRegistryKey
+    ) {
         this.client = Objects.requireNonNull(client, "RedisClient cannot be null");
         this.serializer = Objects.requireNonNull(serializer, "JobSerializer cannot be null");
         this.clock = Objects.requireNonNull(clock, "Clock cannot be null");
@@ -146,6 +164,7 @@ public final class RedisSchedulerPoller implements SchedulerPoller {
         this.targetsKey = Objects.requireNonNull(targetsKey, "Targets key cannot be null");
         this.cursorKey = Objects.requireNonNull(cursorKey, "Cursor key cannot be null");
         this.beforeRelease = Objects.requireNonNull(beforeRelease, "Hook cannot be null");
+        this.queueRegistryKey = Objects.requireNonNull(queueRegistryKey, "Queue registry key cannot be null");
     }
 
     @Override
@@ -260,7 +279,8 @@ public final class RedisSchedulerPoller implements SchedulerPoller {
                 STATUS_KEY_PREFIX + JobStatus.QUEUED.name(),
                 RedisPriorityQueueStore.sequenceKey(target),
                 RedisPriorityQueueStore.queueKey(target),
-                RedisPriorityQueueStore.membersKey(target)
+                RedisPriorityQueueStore.membersKey(target),
+                queueRegistryKey
         );
         return resultCode(client.eval(RELEASE_SCRIPT, keys, List.of(
                 rawId,
