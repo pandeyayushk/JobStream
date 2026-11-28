@@ -216,7 +216,8 @@ class ManagementApiIntegrationTest {
     @Test
     void redisBackedQueueInspectionFailureReturnsSafeUnavailableError() throws Exception {
         Fixture fixture = new Fixture(4096);
-        fixture.queueRegistry.fail = true;
+        fixture.queueRegistry.failure = new io.github.pandeyayushk.jobstream.queue.QueueException(
+                "redis-password=secret", new redis.clients.jedis.exceptions.JedisConnectionException("unavailable"));
         try (JobStreamApiServer server = fixture.start()) {
             HttpResponse<String> response = fixture.send(server, "GET", "/api/v1/queues", null);
             assertStatus(response, 503, "SERVICE_UNAVAILABLE");
@@ -281,16 +282,38 @@ class ManagementApiIntegrationTest {
         Fixture fixture = new Fixture(4096);
         fixture.queueRegistry.names.addAll(List.of("alpha", "beta"));
         try (JobStreamApiServer server = fixture.start()) {
-            fixture.queueRegistry.fail = true;
+            fixture.queueRegistry.failure = new io.github.pandeyayushk.jobstream.queue.QueueException(
+                    "redis-password=secret", new redis.clients.jedis.exceptions.JedisConnectionException("unavailable"));
             assertIncompleteMetrics(fixture.send(server, "GET", "/metrics", null));
 
-            fixture.queueRegistry.fail = false;
+            fixture.queueRegistry.failure = null;
             fixture.queue.failOnName = "beta";
             assertIncompleteMetrics(fixture.send(server, "GET", "/metrics", null));
 
             fixture.queue.failOnName = null;
             fixture.workerRegistry.fail.set(true);
             assertIncompleteMetrics(fixture.send(server, "GET", "/metrics", null));
+
+            assertEquals(200, fixture.send(server, "GET", "/health/live", null).statusCode());
+        }
+    }
+
+    @Test
+    void unexpectedMetricsFailuresReturn500WithoutPartialMetricsAndKeepServerAlive() throws Exception {
+        Fixture fixture = new Fixture(4096);
+        fixture.queueRegistry.names.add("alpha");
+        try (JobStreamApiServer server = fixture.start()) {
+            fixture.queueRegistry.failure = new IllegalStateException("unexpected registry failure");
+            assertIncompleteMetrics(fixture.send(server, "GET", "/metrics", null), 500, "INTERNAL_ERROR");
+
+            fixture.queueRegistry.failure = null;
+            fixture.queue.failure = new IllegalStateException("unexpected depth failure");
+            assertIncompleteMetrics(fixture.send(server, "GET", "/metrics", null), 500, "INTERNAL_ERROR");
+
+            fixture.queue.failure = null;
+            fixture.workerRegistry.failure = new io.github.pandeyayushk.jobstream.worker.WorkerException(
+                    "Invalid worker metadata", new IllegalArgumentException("malformed status"));
+            assertIncompleteMetrics(fixture.send(server, "GET", "/metrics", null), 500, "INTERNAL_ERROR");
 
             assertEquals(200, fixture.send(server, "GET", "/health/live", null).statusCode());
         }
@@ -337,7 +360,11 @@ class ManagementApiIntegrationTest {
     }
 
     private static void assertIncompleteMetrics(HttpResponse<String> response) {
-        assertStatus(response, 503, "SERVICE_UNAVAILABLE");
+        assertIncompleteMetrics(response, 503, "SERVICE_UNAVAILABLE");
+    }
+
+    private static void assertIncompleteMetrics(HttpResponse<String> response, int status, String code) {
+        assertStatus(response, status, code);
         assertFalse(response.body().contains("counters"));
         assertFalse(response.body().contains("gauges"));
         assertFalse(response.body().contains("redis-password"));
@@ -426,11 +453,10 @@ class ManagementApiIntegrationTest {
 
     private static final class FakeQueueRegistry implements QueueRegistry {
         private final List<String> names = new CopyOnWriteArrayList<>();
-        private volatile boolean fail;
+        private volatile RuntimeException failure;
         @Override public void registerQueue(String queueName) { names.add(queueName); }
         @Override public List<String> listQueues() {
-            if (fail) throw new io.github.pandeyayushk.jobstream.queue.QueueException(
-                    "redis-password=secret", new redis.clients.jedis.exceptions.JedisConnectionException("unavailable"));
+            if (failure != null) throw failure;
             return names.stream().sorted().toList();
         }
     }
@@ -438,10 +464,12 @@ class ManagementApiIntegrationTest {
     private static final class FakeQueue implements JobQueue {
         private final Map<String, Long> depths = new ConcurrentHashMap<>();
         private volatile String failOnName;
+        private volatile RuntimeException failure;
         @Override public void enqueue(JobId id, String queueName) { depths.merge(queueName, 1L, Long::sum); }
         @Override public Optional<JobId> dequeue(String queueName, Duration timeout) { return Optional.empty(); }
         @Override public Optional<JobId> dequeueNonBlocking(String queueName) { return Optional.empty(); }
         @Override public long size(String queueName) {
+            if (failure != null) throw failure;
             if (queueName.equals(failOnName)) {
                 throw new io.github.pandeyayushk.jobstream.queue.QueueException(
                         "redis-password=secret",
@@ -456,12 +484,14 @@ class ManagementApiIntegrationTest {
         private final List<WorkerInfo> active = new CopyOnWriteArrayList<>();
         private final List<WorkerInfo> inactive = new CopyOnWriteArrayList<>();
         private final AtomicBoolean fail = new AtomicBoolean();
+        private volatile RuntimeException failure;
         private final java.util.concurrent.atomic.AtomicInteger listCalls = new java.util.concurrent.atomic.AtomicInteger();
         @Override public void register(WorkerInfo info) { active.add(info); }
         @Override public void heartbeat(WorkerId id) { }
         @Override public void deregister(WorkerId id) { active.removeIf(info -> info.workerId().equals(id)); }
         @Override public List<WorkerInfo> listActiveWorkers() {
             listCalls.incrementAndGet();
+            if (failure != null) throw failure;
             if (fail.get()) throw new io.github.pandeyayushk.jobstream.worker.WorkerException(
                     "redis-password=secret",
                     new redis.clients.jedis.exceptions.JedisConnectionException("unavailable"));

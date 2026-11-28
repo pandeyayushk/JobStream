@@ -33,22 +33,12 @@ final class ApiMetricsProvider {
 
     Map<String, Object> collect() {
         Map<String, Long> counters = jobMetrics.snapshot().asMap();
-        List<String> queueNames;
-        try {
-            queueNames = List.copyOf(queueRegistry.listQueues());
-        } catch (RuntimeException e) {
-            throw ApiException.unavailable(e);
-        }
+        List<String> queueNames = List.copyOf(queueRegistry.listQueues());
 
         List<Map<String, Object>> queues = new ArrayList<>(queueNames.size());
         long totalDepth = 0;
         for (String queueName : queueNames.stream().sorted().toList()) {
-            long depth;
-            try {
-                depth = jobQueue.size(queueName);
-            } catch (RuntimeException e) {
-                throw ApiException.unavailable(e);
-            }
+            long depth = jobQueue.size(queueName);
             if (depth < 0) throw new IllegalStateException("Queue returned a negative depth");
             totalDepth = Math.addExact(totalDepth, depth);
             Map<String, Object> queue = new LinkedHashMap<>();
@@ -57,12 +47,7 @@ final class ApiMetricsProvider {
             queues.add(Collections.unmodifiableMap(queue));
         }
 
-        int activeWorkers;
-        try {
-            activeWorkers = List.copyOf(workerRegistry.listActiveWorkers()).size();
-        } catch (RuntimeException e) {
-            throw ApiException.unavailable(e);
-        }
+        int activeWorkers = List.copyOf(workerRegistry.listActiveWorkers()).size();
 
         Map<String, Object> gauges = new LinkedHashMap<>();
         gauges.put("queue_depth_total", totalDepth);
