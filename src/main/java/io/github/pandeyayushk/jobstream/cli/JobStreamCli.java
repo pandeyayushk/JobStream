@@ -1,5 +1,6 @@
 package io.github.pandeyayushk.jobstream.cli;
 
+import io.github.pandeyayushk.jobstream.cli.command.ApiCommand;
 import io.github.pandeyayushk.jobstream.cli.command.DlqCommand;
 import io.github.pandeyayushk.jobstream.cli.command.JobCommand;
 import io.github.pandeyayushk.jobstream.cli.command.QueueCommand;
@@ -19,7 +20,8 @@ import java.util.concurrent.Callable;
                 JobCommand.class,
                 QueueCommand.class,
                 WorkerCommand.class,
-                DlqCommand.class
+                DlqCommand.class,
+                ApiCommand.class
         }
 )
 public final class JobStreamCli implements Callable<Integer> {
@@ -38,6 +40,8 @@ public final class JobStreamCli implements Callable<Integer> {
     )
     private int port = 6379;
 
+    private String redisPassword = System.getenv("JOBSTREAM_REDIS_PASSWORD");
+
     private CliContext context;
 
     public JobStreamCli() {
@@ -46,6 +50,12 @@ public final class JobStreamCli implements Callable<Integer> {
     JobStreamCli(String host, int port) {
         this.host = host;
         this.port = port;
+    }
+
+    JobStreamCli(String host, int port, String redisPassword) {
+        this.host = host;
+        this.port = port;
+        this.redisPassword = redisPassword;
     }
 
     @Override
@@ -63,7 +73,7 @@ public final class JobStreamCli implements Callable<Integer> {
 
     public CliContext context() {
         if (context == null) {
-            context = new CliContext(host, port);
+            context = new CliContext(host, port, redisPassword);
         }
 
         return context;

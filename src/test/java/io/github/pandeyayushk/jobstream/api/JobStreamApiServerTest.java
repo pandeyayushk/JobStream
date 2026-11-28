@@ -10,6 +10,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -128,6 +131,44 @@ class JobStreamApiServerTest {
         }
     }
 
+    @Test
+    void executorSaturationBackpressuresWithoutStoppingTheServer() throws Exception {
+        CountDownLatch firstRequestEntered = new CountDownLatch(1);
+        CountDownLatch overflowRequestEntered = new CountDownLatch(1);
+        CountDownLatch releaseRequests = new CountDownLatch(1);
+        AtomicInteger readinessCalls = new AtomicInteger();
+        ReadinessCheck blockedReadiness = () -> {
+            if (readinessCalls.incrementAndGet() == 1) firstRequestEntered.countDown();
+            else overflowRequestEntered.countDown();
+            releaseRequests.await();
+        };
+        ApiConfig config = new ApiConfig("127.0.0.1", 0, 1024, 1, 1);
+        try (JobStreamApiServer server = new JobStreamApiServer(
+                config, blockedReadiness, JacksonJsonCodec.shared()
+        )) {
+            server.start();
+            int port = server.boundPort();
+            CompletableFuture<HttpResponse<String>> first = asyncGet(port, "/health/ready");
+            assertTrue(firstRequestEntered.await(3, TimeUnit.SECONDS));
+            CompletableFuture<HttpResponse<String>> queued = asyncGet(port, "/health/ready");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (server.queuedRequestCount() == 0 && System.nanoTime() < deadline) Thread.yield();
+            assertEquals(1, server.queuedRequestCount(), "the bounded executor queue should be full");
+
+            CompletableFuture<HttpResponse<String>> overflow = asyncGet(port, "/health/ready");
+            assertTrue(overflowRequestEntered.await(3, TimeUnit.SECONDS),
+                    "the saturated dispatcher should run one request inline as backpressure");
+            releaseRequests.countDown();
+
+            assertEquals(200, first.get(5, TimeUnit.SECONDS).statusCode());
+            assertEquals(200, queued.get(5, TimeUnit.SECONDS).statusCode());
+            assertEquals(200, overflow.get(5, TimeUnit.SECONDS).statusCode());
+            assertEquals(200, get(port, "/health/live").statusCode());
+        } finally {
+            releaseRequests.countDown();
+        }
+    }
+
     private JobStreamApiServer newStartedServer(ReadinessCheck readinessCheck) {
         JobStreamApiServer server = newServer(readinessCheck);
         server.start();
@@ -151,6 +192,15 @@ class JobStreamApiServerTest {
                 .method(method, HttpRequest.BodyPublishers.noBody())
                 .build();
         return HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private CompletableFuture<HttpResponse<String>> asyncGet(int port, String path) {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create("http://127.0.0.1:" + port + path))
+                .timeout(Duration.ofSeconds(5))
+                .GET()
+                .build();
+        return HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString());
     }
 
     private void assertJsonContentType(HttpResponse<String> response) {

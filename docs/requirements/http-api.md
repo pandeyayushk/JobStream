@@ -12,8 +12,8 @@ Specify the Phase 9 operator and management API. Jackson 3.3.0, the JDK `HttpSer
 - Missing resources return 404; distinguishable state/revision conflicts return 409; unavailable Redis returns 503; unexpected internal failures return generic 500.
 - Unknown paths return 404. Known paths with unsupported methods return 405.
 - Request bodies are limited to 1 MiB; requests larger than the limit return 413. Validate before repository or Redis calls.
-- Bind to loopback (`127.0.0.1`) by default. Non-loopback binding requires explicit configuration. There is no built-in authentication in v1; remote deployment requires a trusted network and authenticated reverse proxy/firewall. The API is not for direct public exposure.
-- `RedisConfig` contains an optional password. The API readiness probe explicitly passes it to Jedis; the existing `CliContext` still constructs a credential-free Redis connection from host/port.
+- Bind to loopback (`127.0.0.1`) by default. The `api` command requires `--allow-remote` for non-loopback binding and logs a warning. There is no built-in authentication; remote deployment requires a trusted network and authenticated reverse proxy/firewall. The API is not for direct public exposure.
+- The CLI reads an optional Redis password from `JOBSTREAM_REDIS_PASSWORD`. It uses the same `RedisConfig` for the application Redis client and readiness probe; credentials are not command-line arguments or embedded in a URL.
 - Use a bounded executor and explicit start/stop lifecycle. Redis outages must not terminate the HTTP process.
 
 `ApiConfig` defaults to `127.0.0.1:8080`, a 1 MiB request-body limit, 8 executor threads, and an executor queue capacity of 128. Bind address, port, body limit, and executor bounds are configurable and validated. No enable/disable flag is defined before server bootstrap exists; constructing configuration does not start a server.
@@ -40,7 +40,9 @@ The metrics response combines process-local approximate counters with read-time 
 
 ## Queue discovery
 
-`JobQueue` supports named queue operations but not enumeration. `RedisQueueRegistry` implements `QueueRegistry` with Redis Set `jobstream:queues`. Every operation that inserts an active queue member registers its name via `SADD` in the same Lua operation. Registration is idempotent and names remain registered when depth reaches zero. `backfillExistingQueues()` cursor-scans the priority-queue prefix for ZSET keys and legacy active-queue prefix for List keys, excluding `jobstream:queue:dead-letter`. Each run starts from cursor zero; partial SADDs survive interruption and a later run safely repeats. New writes racing with SCAN register atomically. The explicit backfill is not yet called by a production bootstrap; invoke it before using registry listing to discover pre-existing queues. Do not use `KEYS`; do not remove names automatically in Phase 9.
+`JobQueue` supports named queue operations but not enumeration. `RedisQueueRegistry` implements `QueueRegistry` with Redis Set `jobstream:queues`. Every operation that inserts an active queue member registers its name via `SADD` in the same Lua operation. Registration is idempotent and names remain registered when depth reaches zero. `backfillExistingQueues()` cursor-scans the priority-queue prefix for ZSET keys and legacy active-queue prefix for List keys, excluding `jobstream:queue:dead-letter`. Each run starts from cursor zero; partial SADDs survive interruption and a later run safely repeats. New writes racing with SCAN register atomically. The packaged `api` command runs this backfill before starting the listener and fails startup if it cannot complete. Do not use `KEYS`; do not remove names automatically in Phase 9.
+
+Run the packaged API as `java -jar jobstream.jar api`. Existing Redis `--host` and `--port` options precede `api`; API listener options are `--bind-address` and `--api-port`. Worker execution and scheduler polling are not started. Metrics counters are process-local; counters from a separately running Worker process are not aggregated by the API.
 
 ## Cancellation
 

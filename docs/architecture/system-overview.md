@@ -1,6 +1,6 @@
 # System Overview
 
-JobStream is a Java 21 Redis-backed job queue. Phase 8 priority and durable scheduling infrastructure is implemented. Phase 9 is in progress: the JDK HTTP server's health routes and Redis queue registry/backfill are implemented; metrics and management routes remain pending. Worker retry integration, CLI scheduling flags, and automatic poller bootstrap remain deferred. Deployment/hardening (Phase 10) is planned.
+JobStream is a Java 21 Redis-backed job queue. Phase 8 priority and durable scheduling infrastructure and Phase 9 observability/API integration are implemented. Phase 9 provides a runnable `jobstream api` command, management routes, metrics, and startup queue-registry backfill. Worker retry integration, CLI priority/delay flags, production Worker and scheduler-poller runtimes, and deployment controls remain future work.
 
 ## Implemented subsystems
 
@@ -10,8 +10,8 @@ JobStream is a Java 21 Redis-backed job queue. Phase 8 priority and durable sche
 4. **Scheduling (`schedule`)** — durable JobId schedule indexes, destination routing, and bounded atomic release to priority queues.
 5. **Worker and execution (`worker`, `executor`)** — queue acquisition, registered execution, lifecycle, heartbeat, and bounded processing.
 6. **Retry and failure (`retry`)** — retry policy, existing in-memory Worker retry delays, Redis DLQ, and manual requeue.
-7. **CLI (`cli`)** — operator commands for job submission and inspection, queues, workers, and DLQ. It has no delay or priority submission flags.
-8. **HTTP health (`api`)** — explicitly managed JDK HTTP server with bounded executor, Redis-independent liveness, and Redis PING readiness. Job, queue-list, worker, DLQ, and metrics routes are pending.
+7. **CLI (`cli`)** — operator commands for job submission/inspection and `api`, which starts the embedded management server. CLI submission has no delay or priority flags.
+8. **HTTP API (`api`)** — JDK HTTP server with bounded executor, health routes, job/queue/worker/DLQ management, and JSON metrics. Liveness is Redis-independent; readiness PING uses the configured credentials.
 
 ## Architecture flows
 
@@ -46,6 +46,10 @@ JobScheduler
        -> insert JobId in target priority queue + membership Hash
   -> Worker acquires JobId and loads the authoritative Job
 ```
+
+API startup uses `CliContext` to create the authoritative Job repository, submission coordinator, queue/worker registries, DLQ, and shared process-local metrics. The same Redis configuration (including optional `JOBSTREAM_REDIS_PASSWORD`) is passed to the application client and readiness check. Legacy queue backfill runs before the HTTP listener starts. The API binds to loopback by default; remote binding requires explicit opt-in and a trusted authenticated proxy or equivalent network controls.
+
+API counters are process-local. The API command does not start a Worker, so a separately deployed Worker process has its own metrics and those counters are not reflected by this API's `/metrics`. `Worker` supports explicit metrics injection for a future runtime composition.
 
 Scheduler indexes store JobIds and queue names only. The full scheduled `Instant` and other Job fields remain in the authoritative Job record. The poller uses an injected Clock and persistent rotating cursor. Its Lua release operation coordinates Job compare-and-set, lifecycle/status-index changes, scheduler cleanup, and queue membership atomically for each Job. Polling does not execute Jobs and is not automatically started by production bootstrap code.
 

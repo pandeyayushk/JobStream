@@ -1,6 +1,6 @@
 # Phase 9 — Observability & HTTP API
 
-**Status: Process-local job counters, Jackson/API foundations, embedded health server, Redis queue registry/backfill, job/queue/worker/DLQ management endpoints, and JSON metrics endpoint are implemented.** Final cross-cutting verification and hardening remain. This document separates current capabilities from remaining planned work and deferred integrations.
+**Status: Phase 9 implementation complete.** The executable JAR includes an `api` subcommand, Redis-backed management routes, startup queue backfill, and JSON metrics. Phase 10 deployment/runtime work and the explicitly deferred Phase 8 integrations remain future work.
 
 ## Existing capabilities and constraints
 
@@ -20,7 +20,7 @@ Version support: Phase 9 Step 1 selected Jackson 3.3.0, published on the active 
 
 ## Metrics architecture and semantics
 
-Use process-local thread-safe `LongAdder` counters behind `JobMetrics`. `ProcessLocalJobMetrics` is injected into the submission coordinator, Worker lifecycle, DLQ mover, and API management dependencies through process composition; values reset at restart and are per process, not cluster-wide or durable. Its immutable snapshot exposes all five counters in deterministic order. Instrument only after the durable operation succeeds:
+Use process-local thread-safe `LongAdder` counters behind `JobMetrics`. In the API/CLI process, one `ProcessLocalJobMetrics` instance is shared by `QueueCoordinatorImp`, `RedisDeadLetterQueue`, and API management dependencies. `Worker` supports explicit `JobMetrics` injection, but this project does not compose a production Worker runtime. Values reset at restart and are per process, not cluster-wide or durable. A separately run Worker process has independent counters and does not contribute to the API process's `/metrics`. Its immutable snapshot exposes all five counters in deterministic order. Instrument only after the durable operation succeeds:
 
 | Counter | Increment point | Meaning |
 |---|---|---|
@@ -66,7 +66,7 @@ All active queue insertions add the name with `SADD` inside the same Lua script 
 
 `backfillExistingQueues()` scans `jobstream:priority-queue:*` keys of type ZSET and `jobstream:queue:*` keys of type List, explicitly excluding `jobstream:queue:dead-letter`. It uses cursor-based `SCAN`, never `KEYS`, and only registers keys matching the expected prefix and Redis type. Every invocation starts at cursor zero and completes both scans before returning. If interrupted, successful SADD operations remain and a later invocation safely repeats the scan; there is no premature completion marker or global lock. Multiple instances can backfill concurrently because SADD is idempotent. SCAN is not a snapshot: concurrent new insertions are registered by their insertion scripts, including queues created after their matching scan page has passed. Only existing Redis queue keys can be backfilled; a legacy queue whose data has already disappeared has no key from which to recover its name.
 
-Backfill is an explicit registry operation. No production bootstrap currently invokes it automatically; callers that need names from pre-registry data must run it before relying on listing for those queues.
+The production `api` command runs this repeatable backfill once before starting the HTTP server. If backfill fails, startup fails and no HTTP listener is started. This scan is for legacy queue keys; new queue names are registered atomically by insertion operations.
 
 ## Worker inspection
 
@@ -102,15 +102,19 @@ Cancellation is excluded. `JobStatus` has no cancellation state, `JobQueue` cann
 
 ## Security boundary
 
-Bind to `127.0.0.1` by default; non-loopback bind requires explicit configuration. V1 has no built-in authentication. Remote use requires trusted private networking and an authenticated reverse proxy/firewall; the API is not safe for direct public exposure. Keep Redis credentials protected and never echo them. Require JSON content type, validate paths and inputs before Redis calls, constrain JSON parsing, cap body size at 1 MiB, and sanitize request/error logs.
+Bind to `127.0.0.1` by default; the `api` command requires `--allow-remote` for a non-loopback address and logs a warning. There is no built-in authentication. Remote use requires trusted private networking and an authenticated reverse proxy/firewall; the API is not safe for direct public exposure. Keep Redis credentials protected and never echo them. Require JSON content type, validate paths and inputs before Redis calls, constrain JSON parsing, cap body size at 1 MiB, and sanitize request/error logs.
 
-`RedisConfig` has an optional password field. The HTTP readiness probe passes that password explicitly to Jedis and does not log or return it. Existing `CliContext` wiring still accepts only host/port and does not use the optional password.
+`RedisConfig` carries Redis host, port, and an optional password. The CLI reads the password from `JOBSTREAM_REDIS_PASSWORD` and passes the same config to the application Redis client and the isolated readiness PING client. Passwords are not command-line options, embedded in a Redis URL, or printed. `CliContext` owns and closes the shared application client; readiness owns and closes its temporary client.
 
 `ApiConfig` defaults to `127.0.0.1:8080`, a 1 MiB request-body limit, 8 executor threads, and queue capacity 128. It validates address, port (including port 0 for ephemeral test binding), positive limits, and executor bounds. It contains no Redis credentials and constructing it does not start a server.
 
+Run the packaged API with `java -jar jobstream.jar api`. `--bind-address` and `--api-port` configure the API listener. Existing root `--host` and `--port` options configure Redis before the `api` subcommand. Non-loopback addresses require explicit `--allow-remote` and produce an operator warning. The API has no built-in authentication; remote deployments require a trusted authenticated proxy or equivalent network controls. Shutdown closes the HTTP server and shared Redis client. The scheduler poller and Worker are not started by this command. Thus API counters describe only the API process; a separately launched Worker process has separate process-local counters.
+
+The HTTP executor uses a fixed worker count and bounded queue. On saturation the caller-runs policy applies backpressure on the JDK server dispatcher instead of growing worker threads or terminating dispatch; accepting additional connections is delayed while the overflow request runs.
+
 ## Phase boundary
 
-Implemented infrastructure: Jackson 3.3.0 and API configuration/error foundation; JDK HTTP server lifecycle and live/ready health routes; Redis queue registry with atomic insertion registration and legacy-key backfill; process-local counters instrumented at successful submission, completion, failed-attempt, retry-persistence, and DLQ-move boundaries; job submit/read, queue/worker inspection, and DLQ list/requeue endpoints; JSON `/metrics` with read-time queue-depth and active-worker gauges. Remaining Phase 9 work: final cross-cutting verification and hardening. Deferred: Worker retry-to-Redis scheduler integration; CLI priority/delay flags; production poller bootstrap; cancellation; latency metrics; Prometheus exposition; durable cluster-wide counters; worker heartbeat timestamps/processing counts; built-in auth/public exposure.
+Phase 9 implementation is complete: Jackson 3.3.0 and API configuration/error foundation; JDK HTTP server lifecycle and health routes; packaged-JAR `api` command with authenticated Redis configuration, startup queue backfill, and loopback default; queue registry and atomic registration; process-local counters; management endpoints; and JSON `/metrics` with Redis-backed gauges. Phase 10 deployment/runtime work remains. Deferred integrations and features include Worker retry-to-Redis scheduling, CLI priority/delay submission flags, a production Worker runtime, scheduler-poller bootstrap, cancellation, latency metrics, Prometheus exposition, durable cluster-wide counters, richer worker state, and built-in API authentication.
 
 ## Implementation sequence
 
@@ -121,8 +125,8 @@ Implemented infrastructure: Jackson 3.3.0 and API configuration/error foundation
 5. **Complete:** Add JDK HTTP server, bounded executor, lifecycle, shared Jackson 3 JSON handling, safe errors, and live/ready health probes.
 6. **Complete:** Add job submit/read, queue/worker inspection, and DLQ list/requeue handlers using existing services, bounded JSON input, and sanitized errors.
 7. **Complete:** Add JSON metrics with process-local counters and Redis-backed gauge reads through the existing abstractions; return sanitized 503 if any gauge read fails.
-8. Add remaining management endpoint tests for counters, registry, real-Redis behavior, and HTTP integration, including errors, Redis outage, limits, and shutdown. Step 4 counter tests and Step 6 management route tests are implemented.
-9. Review dependency tree, security boundaries, documentation, and Phase 8 deferred scope.
+8. **Complete:** Integrate the API command with shared Redis/application services, authenticated readiness, startup queue backfill, and clean shutdown.
+9. **Complete:** Review dependency tree, security boundaries, documentation, HTTP behavior, and Phase 8 deferred scope; run clean JDK 21 tests and packaged-JAR smoke checks.
 
 ## References
 

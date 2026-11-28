@@ -69,7 +69,8 @@ public final class JobStreamApiServer implements AutoCloseable {
                     TimeUnit.MILLISECONDS,
                     new ArrayBlockingQueue<>(config.executorQueueCapacity()),
                     namedThreadFactory(),
-                    new ThreadPoolExecutor.AbortPolicy()
+                    // Saturation backpressures the HttpServer dispatcher without growing threads.
+                    new ThreadPoolExecutor.CallerRunsPolicy()
             );
             server = HttpServer.create();
             server.createContext("/health/live", new RouteHandler(Route.LIVE));
@@ -115,6 +116,10 @@ public final class JobStreamApiServer implements AutoCloseable {
             throw new IllegalStateException("HTTP API server is not running");
         }
         return server.getAddress().getPort();
+    }
+
+    synchronized int queuedRequestCount() {
+        return executor == null ? 0 : executor.getQueue().size();
     }
 
     @Override
