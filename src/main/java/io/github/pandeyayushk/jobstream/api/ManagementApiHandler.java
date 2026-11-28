@@ -6,7 +6,6 @@ import io.github.pandeyayushk.jobstream.job.Job;
 import io.github.pandeyayushk.jobstream.job.JobId;
 import io.github.pandeyayushk.jobstream.payload.Payload;
 import io.github.pandeyayushk.jobstream.persistence.ConcurrentJobUpdateException;
-import io.github.pandeyayushk.jobstream.persistence.PersistenceException;
 import io.github.pandeyayushk.jobstream.queue.QueueException;
 import io.github.pandeyayushk.jobstream.retry.RetryException;
 import io.github.pandeyayushk.jobstream.serialization.JacksonJsonCodec;
@@ -309,8 +308,6 @@ final class ManagementApiHandler implements HttpHandler {
                 && failure.getMessage().contains("changed concurrently")) return ApiException.conflict();
         if (failure instanceof RetryException && failure.getMessage() != null
                 && failure.getMessage().contains("concurrently")) return ApiException.conflict();
-        if (failure instanceof PersistenceException || failure instanceof QueueException
-                || failure instanceof RetryException) return ApiException.unavailable(failure);
         return ApiException.internal(failure);
     }
 

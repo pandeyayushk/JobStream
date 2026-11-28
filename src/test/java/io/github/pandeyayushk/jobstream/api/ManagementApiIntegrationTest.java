@@ -8,6 +8,7 @@ import io.github.pandeyayushk.jobstream.metrics.ProcessLocalJobMetrics;
 import io.github.pandeyayushk.jobstream.payload.Payload;
 import io.github.pandeyayushk.jobstream.persistence.ConcurrentJobUpdateException;
 import io.github.pandeyayushk.jobstream.persistence.JobRepository;
+import io.github.pandeyayushk.jobstream.persistence.PersistenceException;
 import io.github.pandeyayushk.jobstream.queue.JobQueue;
 import io.github.pandeyayushk.jobstream.queue.JobSubmissionStore;
 import io.github.pandeyayushk.jobstream.queue.QueueCoordinatorImp;
@@ -331,13 +332,37 @@ class ManagementApiIntegrationTest {
     @Test
     void unexpectedInternalFailureUsesSanitizedErrorEnvelope() throws Exception {
         Fixture fixture = new Fixture(4096);
-        fixture.repository.failLookup = true;
+        fixture.repository.lookupFailure = new IllegalStateException("private-diagnostic stack details");
         try (JobStreamApiServer server = fixture.start()) {
             HttpResponse<String> response = fixture.send(server, "GET",
                     "/api/v1/jobs/00000000-0000-0000-0000-000000000001", null);
             assertStatus(response, 500, "INTERNAL_ERROR");
             assertFalse(response.body().contains("private-diagnostic"));
             assertFalse(response.body().contains("stack"));
+        }
+    }
+
+    @Test
+    void infrastructureFailuresWithoutRedisCauseReturn500AndConflictsRemain409() throws Exception {
+        Fixture fixture = new Fixture(4096);
+        fixture.queueRegistry.failure = new io.github.pandeyayushk.jobstream.queue.QueueException(
+                "private queue diagnostic");
+        fixture.repository.lookupFailure = new PersistenceException("private persistence diagnostic");
+        try (JobStreamApiServer server = fixture.start()) {
+            HttpResponse<String> queueFailure = fixture.send(server, "GET", "/metrics", null);
+            assertIncompleteMetrics(queueFailure, 500, "INTERNAL_ERROR");
+            assertFalse(queueFailure.body().contains("private queue diagnostic"));
+
+            HttpResponse<String> persistenceFailure = fixture.send(server, "GET",
+                    "/api/v1/jobs/00000000-0000-0000-0000-000000000001", null);
+            assertStatus(persistenceFailure, 500, "INTERNAL_ERROR");
+            assertFalse(persistenceFailure.body().contains("private persistence diagnostic"));
+
+            fixture.repository.lookupFailure = new ConcurrentJobUpdateException("stale snapshot");
+            assertStatus(fixture.send(server, "GET",
+                    "/api/v1/jobs/00000000-0000-0000-0000-000000000001", null), 409, "CONFLICT");
+
+            assertEquals(200, fixture.send(server, "GET", "/health/live", null).statusCode());
         }
     }
 
@@ -415,7 +440,7 @@ class ManagementApiIntegrationTest {
 
     private static final class InMemoryRepository implements JobRepository {
         private final Map<JobId, Job> jobs = new ConcurrentHashMap<>();
-        private volatile boolean failLookup;
+        private volatile RuntimeException lookupFailure;
 
         @Override public Job save(Job job) {
             Job current = jobs.get(job.id());
@@ -428,7 +453,7 @@ class ManagementApiIntegrationTest {
             return persisted;
         }
         @Override public Optional<Job> findById(JobId id) {
-            if (failLookup) throw new IllegalStateException("private-diagnostic stack details");
+            if (lookupFailure != null) throw lookupFailure;
             return Optional.ofNullable(jobs.get(id));
         }
         @Override public boolean delete(JobId id) { return jobs.remove(id) != null; }
