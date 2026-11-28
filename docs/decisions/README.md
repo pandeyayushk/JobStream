@@ -41,6 +41,11 @@ Each ADR should follow this structure:
 - [ADR-013: Process-Local Operational Metrics](ADR-013-process-local-metrics.md) — Accepted for Phase 9 implementation
 - [ADR-014: Redis Queue Registry](ADR-014-redis-queue-registry.md) — Accepted for Phase 9 implementation
 
+## Phase 10 Proposed Decisions
+- [ADR-015: Independent API, Worker, and Scheduler Processes](ADR-015-independent-runtime-processes.md) — Proposed; process composition and resource ownership
+- [ADR-016: Fenced Worker Claims and Durable Retry Disposition](ADR-016-fenced-worker-claims-and-durable-retries.md) — Proposed; claim recovery and atomic retry/DLQ outcomes
+- [ADR-017: Container and Management API Security Boundary](ADR-017-container-and-api-security.md) — Proposed; authentication, secrets, and network boundary
+
 ## Rule of Thumb
 
 Trivial decisions don't need ADRs. ADRs are for decisions that affect system architecture, are hard to reverse, or have significant trade-offs.
