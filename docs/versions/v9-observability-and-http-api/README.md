@@ -1,6 +1,6 @@
 # Phase 9 — Observability & HTTP API
 
-**Status: Process-local job counters, Jackson/API foundations, embedded health server, Redis queue registry/backfill, and job/queue/worker/DLQ management endpoints are implemented.** The JSON metrics endpoint and Redis-backed gauges remain pending. This document separates current capabilities from remaining planned work and deferred integrations.
+**Status: Process-local job counters, Jackson/API foundations, embedded health server, Redis queue registry/backfill, job/queue/worker/DLQ management endpoints, and JSON metrics endpoint are implemented.** Final cross-cutting verification and hardening remain. This document separates current capabilities from remaining planned work and deferred integrations.
 
 ## Existing capabilities and constraints
 
@@ -20,7 +20,7 @@ Version support: Phase 9 Step 1 selected Jackson 3.3.0, published on the active 
 
 ## Metrics architecture and semantics
 
-Use process-local thread-safe `LongAdder` counters behind `JobMetrics`. `ProcessLocalJobMetrics` is injected into the submission coordinator, Worker lifecycle, and DLQ mover through process composition; values reset at restart and are per process, not cluster-wide or durable. Its immutable snapshot exposes all five counters in deterministic order. Instrument only after the durable operation succeeds:
+Use process-local thread-safe `LongAdder` counters behind `JobMetrics`. `ProcessLocalJobMetrics` is injected into the submission coordinator, Worker lifecycle, DLQ mover, and API management dependencies through process composition; values reset at restart and are per process, not cluster-wide or durable. Its immutable snapshot exposes all five counters in deterministic order. Instrument only after the durable operation succeeds:
 
 | Counter | Increment point | Meaning |
 |---|---|---|
@@ -32,9 +32,31 @@ Use process-local thread-safe `LongAdder` counters behind `JobMetrics`. `Process
 
 A retry intentionally contributes one failed attempt and one retry decision, not another submission. Metrics are best effort: process crash between job persistence and local increment can omit an event. These are not audit or billing records. Recording must be non-throwing and cannot fail job processing. Redis-backed counters would aggregate instances but add hot-path Redis coupling and still diverge from Job writes unless lifecycle scripts were expanded; hybrid counters add unnecessary duplicate semantics.
 
-Counter infrastructure and lifecycle instrumentation are implemented. Gauges are planned to be read on request: per-queue/total depth via `JobQueue.size` for registered names, active registration count via `WorkerRegistry.listActiveWorkers`. Processing/idle gauges are unavailable. Execution and queue-wait latency are out of scope: no per-attempt timestamps or `queuedAt` exist, and `updatedAt` is overwritten at transitions. Do not infer latency from `createdAt` or `updatedAt`.
+Counter infrastructure, lifecycle instrumentation, and `GET /metrics` are implemented. Its JSON response is:
 
-`GET /metrics` returns JSON counters and gauges. Gauge reads need Redis; on failure return 503 rather than a misleading partial snapshot. Counter recording does not need Redis.
+```json
+{
+  "scope": "process",
+  "counters": {
+    "jobs_submitted_total": 0,
+    "jobs_completed_total": 0,
+    "jobs_failed_total": 0,
+    "jobs_retried_total": 0,
+    "jobs_moved_to_dlq_total": 0
+  },
+  "gauges": {
+    "queue_depth_total": 0,
+    "active_workers": 0,
+    "queues": [
+      { "name": "default", "depth": 0 }
+    ]
+  }
+}
+```
+
+Counters come directly from `JobMetrics.snapshot().asMap()`. Queue gauges use `QueueRegistry.listQueues()` and `JobQueue.size`, sorted lexically; empty registered queues remain in the list and the DLQ is excluded. `queue_depth_total` sums the returned depths. `active_workers` is the count from `WorkerRegistry.listActiveWorkers()`, which derives activity from heartbeat presence. Any gauge failure returns sanitized 503 without partial data. Counter and gauge reads happen at different times; per-queue depths and their total are point-in-time observations, not a transactionally or globally atomic snapshot. Processing/idle gauges are unavailable. Execution and queue-wait latency are out of scope: no per-attempt timestamps or `queuedAt` exist, and `updatedAt` is overwritten at transitions. Do not infer latency from `createdAt` or `updatedAt`.
+
+Counter recording does not need Redis. The `/metrics` gauge reads use only the existing queue registry, queue, and worker registry abstractions. No Prometheus exposition or latency measurements are provided.
 
 ## Queue discovery
 
@@ -66,7 +88,7 @@ Success bodies are JSON. Errors use `{"error":{"code":"...","message":"..."}}`; 
 |---|---|---|---|
 | `GET /health/live` | none | 200 | Process only; Redis independent. |
 | `GET /health/ready` | none | 200/503 | Redis PING. |
-| `GET /metrics` | none | 200/503 | Pending. Planned process counters plus Redis gauges; no partial success on gauge failure. |
+| `GET /metrics` | none | 200/503 | Implemented. JSON contains `scope: "process"`, the five counters from `JobMetrics.snapshot().asMap()`, `queue_depth_total`, `active_workers`, and lexically sorted queue depths. Any gauge failure returns sanitized 503 without partial metrics data. |
 | `POST /api/v1/jobs` | `{ "type": string, "payload": object, "queue": string, "priority": integer? }` | 201 committed queued Job and `Location` | Implemented via `QueueCoordinator.submit`. Required nonblank type/queue and object payload with non-null top-level values; priority defaults 0 and must be an integral Java int. Unknown/internal fields are rejected. Immediate submission only; no delay/schedule field. |
 | `GET /api/v1/jobs/{id}` | UUID | 200 Job / 404 | Implemented via authoritative `JobRepository.findById`; invalid UUID 400. Returns standard Job fields. |
 | `GET /api/v1/queues` | none | 200 `{"queues":[{"name":"...","depth":0}]}` | Implemented using `QueueRegistry` and `JobQueue.size`; lexical order, retained empty names, DLQ excluded. Per-queue depth reads are point-in-time and not transactional. |
@@ -88,7 +110,7 @@ Bind to `127.0.0.1` by default; non-loopback bind requires explicit configuratio
 
 ## Phase boundary
 
-Implemented infrastructure: Jackson 3.3.0 and API configuration/error foundation; JDK HTTP server lifecycle and live/ready health routes; Redis queue registry with atomic insertion registration and legacy-key backfill; process-local counters instrumented at successful submission, completion, failed-attempt, retry-persistence, and DLQ-move boundaries; job submit/read, queue/worker inspection, and DLQ list/requeue endpoints. Pending Phase 9 work: JSON metrics endpoint and Redis-backed gauges. Deferred: Worker retry-to-Redis scheduler integration; CLI priority/delay flags; production poller bootstrap; cancellation; latency metrics; Prometheus exposition; durable cluster-wide counters; worker heartbeat timestamps/processing counts; built-in auth/public exposure.
+Implemented infrastructure: Jackson 3.3.0 and API configuration/error foundation; JDK HTTP server lifecycle and live/ready health routes; Redis queue registry with atomic insertion registration and legacy-key backfill; process-local counters instrumented at successful submission, completion, failed-attempt, retry-persistence, and DLQ-move boundaries; job submit/read, queue/worker inspection, and DLQ list/requeue endpoints; JSON `/metrics` with read-time queue-depth and active-worker gauges. Remaining Phase 9 work: final cross-cutting verification and hardening. Deferred: Worker retry-to-Redis scheduler integration; CLI priority/delay flags; production poller bootstrap; cancellation; latency metrics; Prometheus exposition; durable cluster-wide counters; worker heartbeat timestamps/processing counts; built-in auth/public exposure.
 
 ## Implementation sequence
 
@@ -98,7 +120,7 @@ Implemented infrastructure: Jackson 3.3.0 and API configuration/error foundation
 4. **Complete:** Add process-local counters and instrument successful submit, completion, failed attempt, retry decision, and DLQ move boundaries. Enforce non-throwing metric recording.
 5. **Complete:** Add JDK HTTP server, bounded executor, lifecycle, shared Jackson 3 JSON handling, safe errors, and live/ready health probes.
 6. **Complete:** Add job submit/read, queue/worker inspection, and DLQ list/requeue handlers using existing services, bounded JSON input, and sanitized errors.
-7. Add JSON metrics with Redis-backed gauge reads.
+7. **Complete:** Add JSON metrics with process-local counters and Redis-backed gauge reads through the existing abstractions; return sanitized 503 if any gauge read fails.
 8. Add remaining management endpoint tests for counters, registry, real-Redis behavior, and HTTP integration, including errors, Redis outage, limits, and shutdown. Step 4 counter tests and Step 6 management route tests are implemented.
 9. Review dependency tree, security boundaries, documentation, and Phase 8 deferred scope.
 

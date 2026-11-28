@@ -1,6 +1,7 @@
 package io.github.pandeyayushk.jobstream.api;
 
 import io.github.pandeyayushk.jobstream.persistence.JobRepository;
+import io.github.pandeyayushk.jobstream.metrics.JobMetrics;
 import io.github.pandeyayushk.jobstream.queue.JobQueue;
 import io.github.pandeyayushk.jobstream.queue.QueueCoordinator;
 import io.github.pandeyayushk.jobstream.queue.QueueRegistry;
@@ -16,7 +17,8 @@ public record ApiManagementDependencies(
         QueueRegistry queueRegistry,
         JobQueue jobQueue,
         WorkerRegistry workerRegistry,
-        DeadLetterQueue deadLetterQueue
+        DeadLetterQueue deadLetterQueue,
+        JobMetrics jobMetrics
 ) {
     public ApiManagementDependencies {
         Objects.requireNonNull(queueCoordinator, "QueueCoordinator cannot be null");
@@ -25,5 +27,6 @@ public record ApiManagementDependencies(
         Objects.requireNonNull(jobQueue, "JobQueue cannot be null");
         Objects.requireNonNull(workerRegistry, "WorkerRegistry cannot be null");
         Objects.requireNonNull(deadLetterQueue, "DeadLetterQueue cannot be null");
+        Objects.requireNonNull(jobMetrics, "JobMetrics cannot be null");
     }
 }

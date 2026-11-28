@@ -93,12 +93,14 @@ class JobStreamApiServerTest {
             HttpResponse<String> unknown = get(server.boundPort(), "/not-a-route");
             HttpResponse<String> wrongHealthPath = get(server.boundPort(), "/health/live/extra");
             HttpResponse<String> wrongMethod = send(server.boundPort(), "/health/live", "POST");
+            HttpResponse<String> metricsWithoutDependencies = get(server.boundPort(), "/metrics");
 
             assertEquals(404, unknown.statusCode());
             assertEquals("{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Resource not found\"}}",
                     unknown.body());
             assertEquals(404, wrongHealthPath.statusCode());
             assertEquals(405, wrongMethod.statusCode());
+            assertEquals(404, metricsWithoutDependencies.statusCode());
             assertEquals("{\"error\":{\"code\":\"METHOD_NOT_ALLOWED\",\"message\":\"HTTP method not allowed\"}}",
                     wrongMethod.body());
             assertJsonContentType(unknown);

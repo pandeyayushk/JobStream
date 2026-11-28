@@ -57,6 +57,9 @@ class ManagementApiIntegrationTest {
             assertTrue(response.body().contains("\"priority\":12"));
             assertTrue(response.body().contains("\"revision\":1"));
             assertEquals(1, fixture.metrics.snapshot().jobsSubmittedTotal());
+            HttpResponse<String> metrics = fixture.send(server, "GET", "/metrics", null);
+            assertEquals(200, metrics.statusCode());
+            assertTrue(metrics.body().contains("\"jobs_submitted_total\":1"));
 
             String id = fixture.repository.all().getFirst().id().toString();
             HttpResponse<String> lookup = fixture.send(server, "GET", "/api/v1/jobs/" + id, null);
@@ -222,6 +225,87 @@ class ManagementApiIntegrationTest {
     }
 
     @Test
+    void metricsEndpointReturnsInjectedCountersAndCompleteSortedGaugeSnapshot() throws Exception {
+        Fixture fixture = new Fixture(4096);
+        fixture.metrics.recordJobSubmitted();
+        fixture.metrics.recordJobSubmitted();
+        fixture.metrics.recordJobCompleted();
+        fixture.metrics.recordJobFailed();
+        fixture.metrics.recordJobFailed();
+        fixture.metrics.recordJobFailed();
+        fixture.metrics.recordJobRetried();
+        fixture.metrics.recordJobRetried();
+        fixture.metrics.recordJobRetried();
+        fixture.metrics.recordJobRetried();
+        for (int i = 0; i < 5; i++) fixture.metrics.recordJobMovedToDlq();
+        fixture.queueRegistry.names.addAll(List.of("zeta", "empty", "alpha"));
+        fixture.queue.depths.put("alpha", 2L);
+        fixture.queue.depths.put("zeta", 1L);
+        fixture.workerRegistry.active.addAll(List.of(
+                new WorkerInfo(WorkerId.fromString("00000000-0000-0000-0000-000000000001"),
+                        WorkerStatus.RUNNING, Instant.EPOCH),
+                new WorkerInfo(WorkerId.fromString("00000000-0000-0000-0000-000000000002"),
+                        WorkerStatus.STOPPING, Instant.EPOCH)
+        ));
+        fixture.workerRegistry.inactive.add(new WorkerInfo(
+                WorkerId.fromString("00000000-0000-0000-0000-000000000003"),
+                WorkerStatus.STOPPED, Instant.EPOCH));
+
+        try (JobStreamApiServer server = fixture.start()) {
+            String expected = "{\"scope\":\"process\",\"counters\":{" +
+                    "\"jobs_submitted_total\":2,\"jobs_completed_total\":1," +
+                    "\"jobs_failed_total\":3,\"jobs_retried_total\":4," +
+                    "\"jobs_moved_to_dlq_total\":5},\"gauges\":{" +
+                    "\"queue_depth_total\":3,\"active_workers\":2,\"queues\":[" +
+                    "{\"name\":\"alpha\",\"depth\":2},{\"name\":\"empty\",\"depth\":0}," +
+                    "{\"name\":\"zeta\",\"depth\":1}]}}";
+            HttpResponse<String> first = fixture.send(server, "GET", "/metrics", null);
+            assertEquals(200, first.statusCode());
+            assertJson(first);
+            assertEquals(expected, first.body());
+            assertFalse(first.body().contains("dead-letter"));
+            assertFalse(first.body().contains("processing"));
+            assertFalse(first.body().contains("lastHeartbeat"));
+
+            HttpResponse<String> unchanged = fixture.send(server, "GET", "/metrics", null);
+            assertEquals(expected, unchanged.body());
+            fixture.metrics.recordJobSubmitted();
+            HttpResponse<String> updated = fixture.send(server, "GET", "/metrics", null);
+            assertTrue(updated.body().contains("\"jobs_submitted_total\":3"));
+            assertEquals(3, fixture.workerRegistry.listCalls.get());
+        }
+    }
+
+    @Test
+    void incompleteMetricsGaugeSnapshotReturns503WithoutPartialMetricsAndKeepsServerAlive() throws Exception {
+        Fixture fixture = new Fixture(4096);
+        fixture.queueRegistry.names.addAll(List.of("alpha", "beta"));
+        try (JobStreamApiServer server = fixture.start()) {
+            fixture.queueRegistry.fail = true;
+            assertIncompleteMetrics(fixture.send(server, "GET", "/metrics", null));
+
+            fixture.queueRegistry.fail = false;
+            fixture.queue.failOnName = "beta";
+            assertIncompleteMetrics(fixture.send(server, "GET", "/metrics", null));
+
+            fixture.queue.failOnName = null;
+            fixture.workerRegistry.fail.set(true);
+            assertIncompleteMetrics(fixture.send(server, "GET", "/metrics", null));
+
+            assertEquals(200, fixture.send(server, "GET", "/health/live", null).statusCode());
+        }
+    }
+
+    @Test
+    void metricsSupportsOnlyGetAndUnknownRoutesRemainNotFound() throws Exception {
+        Fixture fixture = new Fixture(4096);
+        try (JobStreamApiServer server = fixture.start()) {
+            assertStatus(fixture.send(server, "POST", "/metrics", "{}"), 405, "METHOD_NOT_ALLOWED");
+            assertStatus(fixture.send(server, "GET", "/metrics-extra", null), 404, "NOT_FOUND");
+        }
+    }
+
+    @Test
     void unexpectedInternalFailureUsesSanitizedErrorEnvelope() throws Exception {
         Fixture fixture = new Fixture(4096);
         fixture.repository.failLookup = true;
@@ -252,6 +336,13 @@ class ManagementApiIntegrationTest {
         assertTrue(response.headers().firstValue("Content-Type").orElse("").startsWith("application/json"));
     }
 
+    private static void assertIncompleteMetrics(HttpResponse<String> response) {
+        assertStatus(response, 503, "SERVICE_UNAVAILABLE");
+        assertFalse(response.body().contains("counters"));
+        assertFalse(response.body().contains("gauges"));
+        assertFalse(response.body().contains("redis-password"));
+    }
+
     private static final class Fixture {
         private final ProcessLocalJobMetrics metrics = new ProcessLocalJobMetrics();
         private final InMemoryRepository repository = new InMemoryRepository();
@@ -271,7 +362,7 @@ class ManagementApiIntegrationTest {
                     JacksonJsonCodec.shared(),
                     new ApiManagementDependencies(
                             new QueueCoordinatorImp(submissionStore, metrics), repository,
-                            queueRegistry, queue, workerRegistry, deadLetterQueue
+                            queueRegistry, queue, workerRegistry, deadLetterQueue, metrics
                     )
             );
             server.start();
@@ -346,20 +437,36 @@ class ManagementApiIntegrationTest {
 
     private static final class FakeQueue implements JobQueue {
         private final Map<String, Long> depths = new ConcurrentHashMap<>();
+        private volatile String failOnName;
         @Override public void enqueue(JobId id, String queueName) { depths.merge(queueName, 1L, Long::sum); }
         @Override public Optional<JobId> dequeue(String queueName, Duration timeout) { return Optional.empty(); }
         @Override public Optional<JobId> dequeueNonBlocking(String queueName) { return Optional.empty(); }
-        @Override public long size(String queueName) { return depths.getOrDefault(queueName, 0L); }
+        @Override public long size(String queueName) {
+            if (queueName.equals(failOnName)) {
+                throw new io.github.pandeyayushk.jobstream.queue.QueueException(
+                        "redis-password=secret",
+                        new redis.clients.jedis.exceptions.JedisConnectionException("unavailable"));
+            }
+            return depths.getOrDefault(queueName, 0L);
+        }
         @Override public List<JobId> peek(String queueName, int count) { return List.of(); }
     }
 
     private static final class FakeWorkerRegistry implements WorkerRegistry {
         private final List<WorkerInfo> active = new CopyOnWriteArrayList<>();
         private final List<WorkerInfo> inactive = new CopyOnWriteArrayList<>();
+        private final AtomicBoolean fail = new AtomicBoolean();
+        private final java.util.concurrent.atomic.AtomicInteger listCalls = new java.util.concurrent.atomic.AtomicInteger();
         @Override public void register(WorkerInfo info) { active.add(info); }
         @Override public void heartbeat(WorkerId id) { }
         @Override public void deregister(WorkerId id) { active.removeIf(info -> info.workerId().equals(id)); }
-        @Override public List<WorkerInfo> listActiveWorkers() { return List.copyOf(active); }
+        @Override public List<WorkerInfo> listActiveWorkers() {
+            listCalls.incrementAndGet();
+            if (fail.get()) throw new io.github.pandeyayushk.jobstream.worker.WorkerException(
+                    "redis-password=secret",
+                    new redis.clients.jedis.exceptions.JedisConnectionException("unavailable"));
+            return List.copyOf(active);
+        }
         @Override public Optional<WorkerInfo> getWorker(WorkerId id) {
             return active.stream().filter(info -> info.workerId().equals(id)).findFirst();
         }

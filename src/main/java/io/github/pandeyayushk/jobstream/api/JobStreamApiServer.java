@@ -75,6 +75,9 @@ public final class JobStreamApiServer implements AutoCloseable {
             server.createContext("/health/live", new RouteHandler(Route.LIVE));
             server.createContext("/health/ready", new RouteHandler(Route.READY));
             if (managementDependencies != null) {
+                server.createContext("/metrics", new ManagementApiHandler(
+                        managementDependencies, config.maxRequestBodyBytes(), jsonCodec
+                ));
                 server.createContext("/api/v1/", new ManagementApiHandler(
                         managementDependencies, config.maxRequestBodyBytes(), jsonCodec
                 ));

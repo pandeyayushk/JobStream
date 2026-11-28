@@ -44,6 +44,7 @@ final class ManagementApiHandler implements HttpHandler {
     private final ApiManagementDependencies dependencies;
     private final int maxBodyBytes;
     private final JacksonJsonCodec codec;
+    private final ApiMetricsProvider metricsProvider;
 
     ManagementApiHandler(
             ApiManagementDependencies dependencies,
@@ -54,6 +55,10 @@ final class ManagementApiHandler implements HttpHandler {
         if (maxBodyBytes <= 0) throw new IllegalArgumentException("Maximum body size must be positive");
         this.maxBodyBytes = maxBodyBytes;
         this.codec = Objects.requireNonNull(codec, "JSON codec cannot be null");
+        this.metricsProvider = new ApiMetricsProvider(
+                dependencies.jobMetrics(), dependencies.queueRegistry(), dependencies.jobQueue(),
+                dependencies.workerRegistry()
+        );
     }
 
     @Override
@@ -76,6 +81,11 @@ final class ManagementApiHandler implements HttpHandler {
     private void dispatch(HttpExchange exchange) throws IOException {
         String path = exchange.getRequestURI().getPath();
         String method = exchange.getRequestMethod();
+        if (path.equals("/metrics")) {
+            requireMethod(method, "GET");
+            sendJson(exchange, 200, metricsProvider.collect());
+            return;
+        }
         if (path.equals("/api/v1/jobs")) {
             requireMethod(method, "POST");
             submitJob(exchange);

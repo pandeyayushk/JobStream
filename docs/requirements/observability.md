@@ -2,7 +2,7 @@
 
 ## Purpose and status
 
-Specify Phase 9 operational metrics and inspection. The five process-local counters described below are implemented. The JDK server currently provides live/ready health routes, and `QueueRegistry` provides Redis-backed queue discovery for future gauges and the queue endpoint. The Redis-backed gauges and `GET /metrics` endpoint are still pending. Worker retry backoff remains process-local, CLI scheduling flags remain absent, and scheduler-poller runtime bootstrap remains deferred from Phase 8.
+Specify Phase 9 operational metrics and inspection. The five process-local counters, JSON `GET /metrics` endpoint, Redis-backed queue depth gauges, and active-worker gauge are implemented. Worker retry backoff remains process-local, CLI scheduling flags remain absent, and scheduler-poller runtime bootstrap remains deferred from Phase 8.
 
 ## Counters
 
@@ -24,7 +24,31 @@ Increment only after the corresponding operation succeeds. Process-local counter
 - Active worker registrations, read via `WorkerRegistry.listActiveWorkers`.
 - Processing/idle worker counts are unavailable and must not be reported.
 
-`GET /metrics` presents counters and gauges as JSON. Queue and worker gauges require Redis. If gauge retrieval fails, return 503 with the standard error body rather than returning partial data as complete. Counter recording itself is independent of Redis.
+`GET /metrics` returns one complete JSON snapshot using this contract:
+
+```json
+{
+  "scope": "process",
+  "counters": {
+    "jobs_submitted_total": 0,
+    "jobs_completed_total": 0,
+    "jobs_failed_total": 0,
+    "jobs_retried_total": 0,
+    "jobs_moved_to_dlq_total": 0
+  },
+  "gauges": {
+    "queue_depth_total": 0,
+    "active_workers": 0,
+    "queues": [
+      { "name": "default", "depth": 0 }
+    ]
+  }
+}
+```
+
+The counter object is the current `JobMetrics.snapshot().asMap()` value. The queue list comes from `QueueRegistry.listQueues()`, sorted lexically, and each depth comes from `JobQueue.size`; registered empty queues appear with depth zero and the DLQ is not included. `queue_depth_total` is the sum of those values. `active_workers` is the size of `WorkerRegistry.listActiveWorkers()`, which already filters by heartbeat presence; stored-but-inactive workers are not counted. All values are JSON numbers.
+
+Counters and gauges are observed at different times. Each queue depth is a point-in-time read, and the total is not a transactional snapshot across queues. The response is not a globally atomic system snapshot. If registry listing, any queue depth read, or active worker listing fails, return 503 with the standard sanitized error envelope and no partial metrics body. Counter recording remains independent of Redis. No processing/idle worker counts, heartbeat timestamps, latency metrics, or Prometheus exposition are included.
 
 ## Latency
 
@@ -32,7 +56,7 @@ Execution latency and queue waiting latency are out of scope. The Job record has
 
 ## Storage and consistency
 
-Use process-local `LongAdder` counters exposed through `JobMetrics`; snapshots are immutable and provide the five stable metric names in deterministic order. Do not write Redis on hot job lifecycle paths in Phase 9. Local counters are thread-safe but snapshots across several counters are not a single consistent point in time. Redis-backed counters could aggregate across processes but couple processing to Redis writes and can still diverge from Job commits unless every lifecycle script is expanded. A hybrid adds duplicate semantics without a current requirement and is not selected. This counter implementation is complete; the metrics HTTP representation and Redis-backed gauges remain pending.
+Use process-local `LongAdder` counters exposed through `JobMetrics`; snapshots are immutable and provide the five stable metric names in deterministic order. Do not write Redis on hot job lifecycle paths in Phase 9. Local counters are thread-safe but snapshots across several counters are not a single consistent point in time. Redis-backed counters could aggregate across processes but couple processing to Redis writes and can still diverge from Job commits unless every lifecycle script is expanded. A hybrid adds duplicate semantics without a current requirement and is not selected. Counter and metrics-endpoint implementations are complete; only the Redis queue and worker gauge reads access Redis, through existing application abstractions.
 
 Counter values reset at process restart and are per instance. A crash between durable operation and local increment can omit an event; this is accepted for best-effort telemetry. Metrics failures never cause submission, execution, retry, or DLQ handling to fail. Redis gauge failures surface only to the API caller as 503.
 
