@@ -27,6 +27,7 @@ public final class JobStreamApiServer implements AutoCloseable {
     private final ApiConfig config;
     private final ReadinessCheck readinessCheck;
     private final JacksonJsonCodec jsonCodec;
+    private final ApiManagementDependencies managementDependencies;
     private Lifecycle lifecycle = Lifecycle.NEW;
     private HttpServer server;
     private ThreadPoolExecutor executor;
@@ -36,11 +37,22 @@ public final class JobStreamApiServer implements AutoCloseable {
             ReadinessCheck readinessCheck,
             JacksonJsonCodec jsonCodec
     ) {
+        this(config, readinessCheck, jsonCodec, null);
+    }
+
+    /** Creates a server with management routes backed by injected application services. */
+    public JobStreamApiServer(
+            ApiConfig config,
+            ReadinessCheck readinessCheck,
+            JacksonJsonCodec jsonCodec,
+            ApiManagementDependencies managementDependencies
+    ) {
         this.config = Objects.requireNonNull(config, "API config cannot be null");
         this.readinessCheck = Objects.requireNonNull(
                 readinessCheck, "Readiness check cannot be null"
         );
         this.jsonCodec = Objects.requireNonNull(jsonCodec, "JSON codec cannot be null");
+        this.managementDependencies = managementDependencies;
     }
 
     /** Starts the server once. Construction alone does not bind or start it. */
@@ -62,6 +74,11 @@ public final class JobStreamApiServer implements AutoCloseable {
             server = HttpServer.create();
             server.createContext("/health/live", new RouteHandler(Route.LIVE));
             server.createContext("/health/ready", new RouteHandler(Route.READY));
+            if (managementDependencies != null) {
+                server.createContext("/api/v1/", new ManagementApiHandler(
+                        managementDependencies, config.maxRequestBodyBytes(), jsonCodec
+                ));
+            }
             server.createContext("/", new RouteHandler(Route.NOT_FOUND));
             server.setExecutor(executor);
             server.bind(new InetSocketAddress(config.bindAddress(), config.port()), 0);

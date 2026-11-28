@@ -32,7 +32,7 @@ The project is being built incrementally, phase by phase, with thorough document
 - Redis Dead-Letter Queue (DLQ), failure handling, inspection, purge, and manual requeue
 - Picocli command-line interface for job submission/status, queue inspection, worker listing, and DLQ operations
 
-Phases 0-8 infrastructure are complete. Phase 9 is in progress: the JDK HTTP server with live/ready health checks and Redis queue registry/backfill are implemented; metrics and management endpoints remain pending. Phase 8 integrations that connect Worker retry backoff, CLI scheduling options, and production poller lifecycle remain deferred. Deployment/hardening (Phase 10) is planned.
+Phases 0-8 infrastructure are complete. Phase 9 is in progress: the JDK HTTP server, live/ready health checks, Redis queue registry/backfill, process-local job counters, and job/queue/worker/DLQ management endpoints are implemented. The JSON `/metrics` endpoint and Redis-backed gauges remain pending. Phase 8 integrations that connect Worker retry backoff, CLI scheduling options, and production poller lifecycle remain deferred. Deployment/hardening (Phase 10) is planned.
 
 ## Technology Stack
 

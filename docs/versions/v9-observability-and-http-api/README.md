@@ -1,6 +1,6 @@
 # Phase 9 — Observability & HTTP API
 
-**Status: Process-local job counters, the Jackson/API foundations, embedded health server, and Redis queue registry/backfill are implemented.** Redis-backed gauges and the remaining management API endpoints are still pending. This document separates current capabilities from remaining planned work and deferred integrations.
+**Status: Process-local job counters, Jackson/API foundations, embedded health server, Redis queue registry/backfill, and job/queue/worker/DLQ management endpoints are implemented.** The JSON metrics endpoint and Redis-backed gauges remain pending. This document separates current capabilities from remaining planned work and deferred integrations.
 
 ## Existing capabilities and constraints
 
@@ -56,7 +56,7 @@ Backfill is an explicit registry operation. No production bootstrap currently in
 - `GET /health/ready`: Redis `PING`; 200 `{"status":"UP","dependencies":{"redis":"UP"}}`; 503 with Redis DOWN on failure. Catch Redis errors so the server remains alive.
 - No `/health` alias; liveness and readiness are intentionally distinct.
 
-The JDK `HttpServer` lifecycle is implemented with an explicitly started `AutoCloseable` server and a bounded executor. It currently exposes only these two health routes; the other API contracts below remain planned.
+The JDK `HttpServer` lifecycle is implemented with an explicitly started `AutoCloseable` server and a bounded executor. The health routes and management routes in the API contract below are implemented. Route handlers use injected application services; management routes are only installed when those dependencies are supplied to the server.
 
 ## API contract
 
@@ -66,15 +66,15 @@ Success bodies are JSON. Errors use `{"error":{"code":"...","message":"..."}}`; 
 |---|---|---|---|
 | `GET /health/live` | none | 200 | Process only; Redis independent. |
 | `GET /health/ready` | none | 200/503 | Redis PING. |
-| `GET /metrics` | none | 200/503 | Process counters plus Redis gauges; no partial success on gauge failure. |
-| `POST /api/v1/jobs` | `{ "type": string, "payload": object, "queue": string, "priority": integer? }` | 201 committed queued Job and `Location` | Required nonblank type/queue and valid object payload; priority defaults 0 and fits Java int. Immediate submission only; no delay/schedule field. Uses `QueueCoordinator.submit`. |
-| `GET /api/v1/jobs/{id}` | UUID | 200 Job / 404 | Invalid UUID 400; `JobRepository`. |
-| `GET /api/v1/queues` | none | 200 `{"queues":[{"name":"...","depth":0}]}` | Pending handler. Uses implemented `QueueRegistry` and `JobQueue.size`; lexical name order. |
-| `GET /api/v1/workers` | none | 200 `{"workers":[{"id":"...","status":"RUNNING","startedAt":"..."}]}` | `WorkerRegistry.listActiveWorkers`; heartbeat presence only, no processing state. |
-| `GET /api/v1/dlq?offset=0&limit=50` | offset >= 0; limit 1..100 | 200 paginated `jobs` | Uses `DeadLetterQueue.listDeadJobs`; invalid pagination 400. |
-| `POST /api/v1/dlq/{id}/requeue` | `{ "queue": string }` | 200 persisted queued Job | Uses `DeadLetterQueue.requeue`; malformed ID/blank queue 400, missing 404, state conflict 409 when distinguishable. |
+| `GET /metrics` | none | 200/503 | Pending. Planned process counters plus Redis gauges; no partial success on gauge failure. |
+| `POST /api/v1/jobs` | `{ "type": string, "payload": object, "queue": string, "priority": integer? }` | 201 committed queued Job and `Location` | Implemented via `QueueCoordinator.submit`. Required nonblank type/queue and object payload with non-null top-level values; priority defaults 0 and must be an integral Java int. Unknown/internal fields are rejected. Immediate submission only; no delay/schedule field. |
+| `GET /api/v1/jobs/{id}` | UUID | 200 Job / 404 | Implemented via authoritative `JobRepository.findById`; invalid UUID 400. Returns standard Job fields. |
+| `GET /api/v1/queues` | none | 200 `{"queues":[{"name":"...","depth":0}]}` | Implemented using `QueueRegistry` and `JobQueue.size`; lexical order, retained empty names, DLQ excluded. Per-queue depth reads are point-in-time and not transactional. |
+| `GET /api/v1/workers` | none | 200 `{"workers":[{"id":"...","status":"RUNNING","startedAt":"..."}]}` | Implemented with `WorkerRegistry.listActiveWorkers`; heartbeat presence only, and no inactive records, heartbeat timestamp, or processing state. |
+| `GET /api/v1/dlq?offset=0&limit=50` | offset >= 0; limit 1..100 | 200 paginated `jobs` | Implemented with bounded `DeadLetterQueue.listDeadJobs`; Redis List order is newest move first. Offset pagination can shift under concurrent changes and is not a cursor. |
+| `POST /api/v1/dlq/{id}/requeue` | `{ "queue": string }` | 200 persisted queued Job | Implemented with `DeadLetterQueue.requeue`; malformed ID/blank queue 400, missing job 404, present but non-requeueable job 409. Destination registration remains atomic in the existing Redis script. |
 
-Common errors: malformed JSON, wrong content type, invalid field, UUID or pagination 400; unknown route/resource 404; known path wrong method 405; revision/state conflict 409; Redis unavailable 503; generic sanitized 500. Request bodies are limited to 1 MiB; larger bodies return 413. The server uses a bounded executor and clean start/stop lifecycle.
+Common errors: malformed JSON, wrong content type, invalid field, UUID or pagination 400; unknown route/resource 404; known path wrong method 405; revision/state conflict 409; Redis unavailable 503; generic sanitized 500. JSON request bodies are streamed with the configured maximum (default 1 MiB); larger bodies return 413. Unknown request fields are rejected. The server uses a bounded executor and clean start/stop lifecycle.
 
 Cancellation is excluded. `JobStatus` has no cancellation state, `JobQueue` cannot remove by ID, and Worker dequeue races with cancellation; CAS alone cannot coordinate these operations. Do not expose a fake cancellation endpoint.
 
@@ -88,7 +88,7 @@ Bind to `127.0.0.1` by default; non-loopback bind requires explicit configuratio
 
 ## Phase boundary
 
-Implemented infrastructure: Jackson 3.3.0 and API configuration/error foundation; JDK HTTP server lifecycle and live/ready health routes; Redis queue registry with atomic insertion registration and legacy-key backfill; process-local counters instrumented at successful submission, completion, failed-attempt, retry-persistence, and DLQ-move boundaries. Pending Phase 9 work: Redis gauge endpoint and job/queue/worker/DLQ handlers. Deferred: Worker retry-to-Redis scheduler integration; CLI priority/delay flags; production poller bootstrap; cancellation; latency metrics; Prometheus exposition; durable cluster-wide counters; worker heartbeat timestamps/processing counts; built-in auth/public exposure.
+Implemented infrastructure: Jackson 3.3.0 and API configuration/error foundation; JDK HTTP server lifecycle and live/ready health routes; Redis queue registry with atomic insertion registration and legacy-key backfill; process-local counters instrumented at successful submission, completion, failed-attempt, retry-persistence, and DLQ-move boundaries; job submit/read, queue/worker inspection, and DLQ list/requeue endpoints. Pending Phase 9 work: JSON metrics endpoint and Redis-backed gauges. Deferred: Worker retry-to-Redis scheduler integration; CLI priority/delay flags; production poller bootstrap; cancellation; latency metrics; Prometheus exposition; durable cluster-wide counters; worker heartbeat timestamps/processing counts; built-in auth/public exposure.
 
 ## Implementation sequence
 
@@ -96,10 +96,10 @@ Implemented infrastructure: Jackson 3.3.0 and API configuration/error foundation
 2. **Complete:** Add immutable `ApiConfig` defaults and validation, stable API error codes/statuses, safe JSON error envelope, and shared Jackson codec.
 3. **Complete:** Implement `QueueRegistry` Redis Set, atomic registration in every queue insertion Lua path, and idempotent cursor-based SCAN backfill.
 4. **Complete:** Add process-local counters and instrument successful submit, completion, failed attempt, retry decision, and DLQ move boundaries. Enforce non-throwing metric recording.
-5. **Complete:** Add JDK HTTP server, bounded executor, lifecycle, shared Jackson 3 JSON handling, safe errors, and live/ready health probes. Management routes remain in Step 6.
-6. Add job submit/read, queue/worker inspection, and DLQ list/requeue handlers.
+5. **Complete:** Add JDK HTTP server, bounded executor, lifecycle, shared Jackson 3 JSON handling, safe errors, and live/ready health probes.
+6. **Complete:** Add job submit/read, queue/worker inspection, and DLQ list/requeue handlers using existing services, bounded JSON input, and sanitized errors.
 7. Add JSON metrics with Redis-backed gauge reads.
-8. Add management endpoint tests for counters, registry, real-Redis behavior, and HTTP integration, including errors, Redis outage, limits, and shutdown. Counter unit and lifecycle tests are already part of Step 4.
+8. Add remaining management endpoint tests for counters, registry, real-Redis behavior, and HTTP integration, including errors, Redis outage, limits, and shutdown. Step 4 counter tests and Step 6 management route tests are implemented.
 9. Review dependency tree, security boundaries, documentation, and Phase 8 deferred scope.
 
 ## References

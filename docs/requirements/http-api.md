@@ -2,7 +2,7 @@
 
 ## Purpose and status
 
-Specify the Phase 9 operator and management API. The specification is finalized. Jackson 3.3.0, the JDK `HttpServer` lifecycle, and live/ready health routes are implemented; management routes remain pending. The first version uses JDK `com.sun.net.httpserver.HttpServer` and Jackson 3 serialization, with no HTTP framework dependency. See [ADR-012](../decisions/ADR-012-jdk-http-server.md).
+Specify the Phase 9 operator and management API. Jackson 3.3.0, the JDK `HttpServer` lifecycle, live/ready health routes, and the job/queue/worker/DLQ management routes are implemented. `GET /metrics` and Redis-backed gauges remain pending. The first version uses JDK `com.sun.net.httpserver.HttpServer` and Jackson 3 serialization, with no HTTP framework dependency. See [ADR-012](../decisions/ADR-012-jdk-http-server.md).
 
 ## Common contract
 
@@ -24,15 +24,17 @@ Specify the Phase 9 operator and management API. The specification is finalized.
 |---|---|---|---|
 | `GET /health/live` | None | 200 `{"status":"UP"}` | Process response only; must not contact Redis. |
 | `GET /health/ready` | None | 200 `{"status":"UP","dependencies":{"redis":"UP"}}`; 503 with DOWN when unavailable | Redis `PING`; catch failures without stopping the server. No `/health` alias. |
-| `GET /metrics` | None | 200 JSON counters and gauges; 503 on Redis gauge failure | Process-local counters plus queue-depth and active-worker reads. Never report partial data as complete. |
-| `POST /api/v1/jobs` | `{ "type": string, "payload": object, "queue": string, "priority": integer? }` | 201 committed queued Job snapshot and `Location` header | Uses `QueueCoordinator.submit`. Type/queue required and nonblank; payload must be valid object; priority defaults to 0 and fits Java `int`. No delay/scheduled field. |
-| `GET /api/v1/jobs/{id}` | UUID path segment | 200 Job or 404 | Uses `JobRepository.findById`; malformed UUID is 400. |
-| `GET /api/v1/queues` | None | 200 `{"queues":[{"name":"...","depth":0}]}` sorted by name | Pending HTTP handler; uses implemented `QueueRegistry` and computes depth with `JobQueue.size`. Redis failure is 503. |
-| `GET /api/v1/workers` | None | 200 `{"workers":[{"id":"...","status":"RUNNING","startedAt":"..."}]}` | Uses `WorkerRegistry.listActiveWorkers`. Active means heartbeat key existed at lookup, not execution or health. No heartbeat timestamp or processing state. |
-| `GET /api/v1/dlq?offset=0&limit=50` | Optional offset >= 0 and limit 1..100 | 200 `{"jobs":[...],"offset":0,"limit":50}` | Uses `DeadLetterQueue.listDeadJobs`. Invalid pagination is 400. |
-| `POST /api/v1/dlq/{id}/requeue` | `{ "queue": "..." }` | 200 persisted queued Job snapshot | Uses `DeadLetterQueue.requeue`; invalid ID/blank queue 400; missing 404; state conflict 409 when distinguishable. |
+| `GET /metrics` | None | 200 JSON counters and gauges; 503 on Redis gauge failure | Pending. Planned process-local counters plus queue-depth and active-worker reads. Never report partial data as complete. |
+| `POST /api/v1/jobs` | `{ "type": string, "payload": object, "queue": string, "priority": integer? }` | 201 committed queued Job snapshot and `Location` header | Implemented via `QueueCoordinator.submit`. Type/queue required and nonblank; payload must be a JSON object with non-null top-level values; priority defaults to 0 and must be an integral Java `int`. Unknown fields are rejected, including client-supplied identity, status, revision, metadata, or scheduling data. No delay/scheduled field. |
+| `GET /api/v1/jobs/{id}` | UUID path segment | 200 Job or 404 | Implemented via `JobRepository.findById`; malformed UUID is 400. Returns the authoritative Job fields using the standard Job JSON property names. |
+| `GET /api/v1/queues` | None | 200 `{"queues":[{"name":"...","depth":0}]}` sorted by name | Implemented via `QueueRegistry` and `JobQueue.size`. Registry names include empty queues and exclude the DLQ. Depths are read one queue at a time and are not a transactional snapshot. Redis failure is 503. |
+| `GET /api/v1/workers` | None | 200 `{"workers":[{"id":"...","status":"RUNNING","startedAt":"..."}]}` | Implemented via `WorkerRegistry.listActiveWorkers`. Active means heartbeat key existed at lookup, not execution or health. Inactive records, heartbeat timestamps, and processing state are not returned. |
+| `GET /api/v1/dlq?offset=0&limit=50` | Optional offset >= 0 and limit 1..100 | 200 `{"jobs":[...],"offset":0,"limit":50}` | Implemented via bounded `DeadLetterQueue.listDeadJobs`. Uses the DLQ List's current order (newest move first); offset pagination is not a stable cursor and concurrent DLQ changes can shift pages. Invalid or repeated pagination parameters are 400. |
+| `POST /api/v1/dlq/{id}/requeue` | `{ "queue": "..." }` | 200 persisted queued Job snapshot | Implemented via `DeadLetterQueue.requeue`; invalid ID/blank queue 400; absent job 404; a present job that cannot be requeued 409. Existing Lua operation atomically registers the destination queue and requeues the Job. |
 
 Redis unavailability for repository, registry, queue, or DLQ calls returns 503. Malformed stored data returns a sanitized error. No `/health` alias is retained because liveness and readiness have different dependencies.
+
+For JSON request endpoints, `Content-Type: application/json` is required. The configured body limit is enforced while streaming (default 1 MiB), including when `Content-Length` is absent or incorrect. Malformed UTF-8/JSON, empty bodies, invalid fields, non-integral/out-of-range priority, and unknown fields return the standard 400 error envelope. Oversized bodies return 413. Submission metrics are recorded only by `QueueCoordinator` after successful committed submission; requeueing from DLQ does not count as a submission or DLQ move.
 
 ## Queue discovery
 
