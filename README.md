@@ -10,11 +10,9 @@ The project is being built incrementally, phase by phase, with thorough document
 
 ## Current Status
 
-**Phase 8 - Scheduling & Priority infrastructure** (complete)
+**Phase 9 — Observability & HTTP API (Complete)**
 
-- Maven project: `io.github.pandeyayushk:jobstream:1.0-SNAPSHOT`
-- Java 21 LTS, Maven, JUnit 5
-- Application entry point: `io.github.pandeyayushk.jobstream.Main`
+- Java 21 and Maven project: `io.github.pandeyayushk:jobstream:1.0-SNAPSHOT`
 - Domain model: `JobId`, `JobStatus`, `Payload`, and `Job`
 - JSON serialization via Jackson Databind 3.3.0, without Jackson annotations on domain classes
 - Redis persistence via Jedis 8.0.1 `RedisClient`, with authoritative job records and secondary status indexes
@@ -30,9 +28,23 @@ The project is being built incrementally, phase by phase, with thorough document
 - In-memory scheduled retry requeueing that leaves processing threads available
 - Retry state persisted as part of each Job record
 - Redis Dead-Letter Queue (DLQ), failure handling, inspection, purge, and manual requeue
-- Picocli command-line interface for job submission/status, queue inspection, worker listing, and DLQ operations
+- Picocli CLI for job submission/status, queue inspection, worker listing, and DLQ operations
+- Runnable HTTP API via `jobstream api`, with health, job management, queue, worker, and DLQ endpoints
+- JSON `/metrics` endpoint with process-local counters and Redis-backed queue-depth and active-worker gauges
 
-Phases 0-9 are implemented. Phase 9 includes the runnable HTTP API command, live/ready health checks, startup queue-registry backfill, management endpoints, and JSON `/metrics` with process-local counters and Redis-backed gauges. Phase 10 deployment/runtime work remains planned. Worker retry scheduling, priority/delayed CLI submission flags, a production Worker runtime, and scheduler-poller bootstrap remain future work.
+Phase 9 is implemented and complete. Its counters are process-local and do not aggregate across separate API and Worker processes. The API runs on loopback by default and has no built-in authentication.
+
+The following integrations and capabilities remain deferred:
+
+- Production Worker runtime.
+- Production scheduler-poller bootstrap.
+- Worker retry integration with `RedisJobScheduler`.
+- CLI priority and delayed-submission flags.
+- Docker deployment and orchestration.
+- Built-in API authentication.
+- Cluster-wide metrics and Prometheus exposition.
+
+Phase 10 deployment and production hardening is planned; the project is not presented as production-ready.
 
 ## Technology Stack
 
@@ -60,7 +72,7 @@ mvn -version
 ## Build
 
 ```powershell
-mvn package
+mvn clean package
 ```
 
 ## Test
@@ -72,18 +84,20 @@ mvn test
 ## Run
 
 ```powershell
-mvn compile
-java -cp target/classes io.github.pandeyayushk.jobstream.Main
+mvn clean package
+java -jar target/jobstream-1.0-SNAPSHOT.jar --help
+java -jar target/jobstream-1.0-SNAPSHOT.jar api --help
+java -jar target/jobstream-1.0-SNAPSHOT.jar api
 ```
 
-Expected output: `JobStream starting...`
+The API listens on `127.0.0.1:8080` by default and requires Redis. Configure the Redis password through `JOBSTREAM_REDIS_PASSWORD`; do not pass it as a command-line argument. Non-loopback binding requires `--allow-remote` and an authenticated proxy or equivalent network controls.
 
 ### Interactive CLI (Windows)
 
 Build the executable JAR and start the interactive shell:
 
 ```powershell
-mvn package
+mvn clean package
 .\js.bat
 ```
 
@@ -127,25 +141,19 @@ JobStream uses a structured documentation system to guide development:
 - [Phase 6 Reliability & Retry](docs/versions/v6-reliability-and-retry/README.md) - Implemented retry and DLQ behavior
 - [Phase 7 CLI](docs/versions/v7-cli/README.md) - Implemented Picocli operational commands
 - [Phase 8 Scheduling & Priority](docs/versions/v8-scheduling-and-priority/README.md) - Implemented priority queue and durable scheduler infrastructure, with integrations still deferred
+- [Phase 9 Observability & HTTP API](docs/versions/v9-observability-and-http-api/README.md) - Complete; runnable management API and metrics
+- [Phase 10 Deployment & Production Hardening](docs/versions/v10-deployment-and-hardening/README.md) - Planned
 - [ADR Index](docs/decisions/README.md) - Architecture decision records
 
 ## Development Roadmap
 
 | Phase | Name | Status |
 |---|---|---|
-| 0 | Project Foundation | Complete |
-| 1 | Domain Model | Complete |
-| 2 | Serialization & Persistence | Complete |
-| 3 | Queue System | Complete |
-| 4 | Worker Foundation | Complete |
-| 5 | Execution Engine | Complete |
-| 6 | Reliability & Retry | Complete |
-| 7 | CLI | Complete |
-| 8 | Scheduling & Priority Infrastructure | Complete |
-| 9 | Observability & HTTP API | Planned |
-| 10 | Deployment & Hardening | Planned |
+| 0–8 | Existing completed phases | Complete |
+| 9 | Observability & HTTP API | Complete |
+| 10 | Deployment & Production Hardening | Planned |
 
-Phase 8's Worker retry integration, CLI scheduling flags, and production scheduler bootstrap remain deferred. Each phase has a guide in `docs/versions/`; completed guides describe the implemented scope and deferred integrations.
+Phase 8's Worker retry integration, CLI scheduling flags, and production scheduler-poller bootstrap remain deferred, along with the other items listed under Current Status. Each phase has a guide in `docs/versions/`; completed guides describe the implemented scope and deferred integrations.
 
 ## Development Philosophy
 
@@ -160,7 +168,7 @@ The documentation guides the developer through each phase. AI assistance is rese
 ## Git Workflow
 
 ```
-master (stable milestones)
+master (default branch; stable milestones)
   └── phase-N-name (implementation branch)
        └── implement -> test -> review -> validate -> merge
 ```
