@@ -22,9 +22,11 @@ class SchedulerRuntimeTest {
         AtomicInteger inFlight = new AtomicInteger();
         AtomicInteger maxInFlight = new AtomicInteger();
         AtomicInteger polls = new AtomicInteger();
+        AtomicBoolean pollThreadDaemon = new AtomicBoolean();
         List<Integer> batches = new ArrayList<>();
         RecordingWaiter waiter = new RecordingWaiter();
         SchedulerRuntime runtime = new SchedulerRuntime(() -> { }, batch -> {
+            pollThreadDaemon.set(Thread.currentThread().isDaemon());
             maxInFlight.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
             batches.add(batch);
             if (polls.incrementAndGet() == 3) runtimeRef.get().requestStop();
@@ -39,6 +41,7 @@ class SchedulerRuntimeTest {
 
         assertEquals(List.of(17, 17, 17), batches);
         assertEquals(1, maxInFlight.get());
+        assertTrue(pollThreadDaemon.get());
         assertEquals(List.of(Duration.ofMillis(250), Duration.ofMillis(250)), waiter.delays);
     }
 
@@ -91,7 +94,9 @@ class SchedulerRuntimeTest {
         CountDownLatch closeFinished = new CountDownLatch(1);
         AtomicInteger polls = new AtomicInteger();
         AtomicInteger closes = new AtomicInteger();
+        AtomicBoolean pollThreadDaemon = new AtomicBoolean();
         SchedulerRuntime runtime = new SchedulerRuntime(closes::incrementAndGet, batch -> {
+            pollThreadDaemon.set(Thread.currentThread().isDaemon());
             polls.incrementAndGet();
             pollEntered.countDown();
             try {
@@ -101,7 +106,7 @@ class SchedulerRuntimeTest {
                 throw new AssertionError(e);
             }
             return new SchedulerPollResult(0, 0, 0, 0);
-        }, new SchedulerRuntimeConfig(Duration.ofMillis(1), 3), Duration.ofSeconds(2),
+        }, new SchedulerRuntimeConfig(Duration.ofMillis(1), 3), Duration.ofSeconds(5),
                 new RecordingWaiter(), () -> 0.5);
 
         runtime.start();
@@ -120,8 +125,53 @@ class SchedulerRuntimeTest {
 
         assertEquals(1, polls.get());
         assertEquals(1, closes.get());
+        assertTrue(pollThreadDaemon.get());
         runtime.close();
         assertEquals(1, closes.get());
+    }
+
+    @Test
+    void shutdownTimeoutLeavesBlockedPollAndRedisCompositionUntouchedUntilPollReturns() throws Exception {
+        CountDownLatch pollEntered = new CountDownLatch(1);
+        CountDownLatch releasePoll = new CountDownLatch(1);
+        AtomicInteger polls = new AtomicInteger();
+        AtomicInteger closes = new AtomicInteger();
+        AtomicBoolean pollInterrupted = new AtomicBoolean();
+        AtomicBoolean pollThreadDaemon = new AtomicBoolean();
+        SchedulerRuntime runtime = new SchedulerRuntime(closes::incrementAndGet, batch -> {
+            polls.incrementAndGet();
+            pollThreadDaemon.set(Thread.currentThread().isDaemon());
+            pollEntered.countDown();
+            try {
+                releasePoll.await();
+            } catch (InterruptedException e) {
+                pollInterrupted.set(true);
+                Thread.currentThread().interrupt();
+                throw new AssertionError("Active poll was interrupted", e);
+            }
+            return new SchedulerPollResult(0, 0, 0, 0);
+        }, new SchedulerRuntimeConfig(Duration.ofMillis(1), 4), Duration.ofMillis(100),
+                new RecordingWaiter(), () -> 0.5);
+
+        try {
+            runtime.start();
+            assertTrue(pollEntered.await(2, TimeUnit.SECONDS));
+            SchedulerRuntimeException timeout = assertThrows(SchedulerRuntimeException.class, runtime::close);
+
+            assertTrue(timeout.getMessage().contains("bounded shutdown wait"));
+            assertTrue(pollThreadDaemon.get());
+            assertFalse(pollInterrupted.get());
+            assertEquals(1, polls.get());
+            assertEquals(0, closes.get());
+
+            releasePoll.countDown();
+            runtime.awaitTermination();
+            assertEquals(1, closes.get());
+            runtime.close();
+            assertEquals(1, closes.get());
+        } finally {
+            releasePoll.countDown();
+        }
     }
 
     @Test

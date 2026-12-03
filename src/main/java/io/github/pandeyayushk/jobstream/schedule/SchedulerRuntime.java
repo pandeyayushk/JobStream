@@ -60,7 +60,7 @@ public final class SchedulerRuntime implements AutoCloseable {
             }
             started = true;
             thread = new Thread(this::runLoop, "jobstream-scheduler");
-            thread.setDaemon(false);
+            thread.setDaemon(true);
             thread.setUncaughtExceptionHandler((failedThread, failure) ->
                     LOGGER.log(Level.SEVERE, "Scheduler runtime terminated unexpectedly ({0})",
                             failure.getClass().getSimpleName()));
