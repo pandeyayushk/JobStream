@@ -240,13 +240,14 @@ public class Worker {
             );
 
         } catch (RuntimeException e) {
-            cleanupAfterFailedStart();
+            cleanupAfterFailedStart(e);
             status = WorkerStatus.STOPPED;
 
-            throw new WorkerException(
-                    "Failed to start worker",
-                    e
-            );
+            throw new WorkerException("Failed to start worker", e);
+        } catch (Error fatal) {
+            cleanupAfterFailedStart(fatal);
+            status = WorkerStatus.STOPPED;
+            throw fatal;
         }
     }
 
@@ -260,6 +261,13 @@ public class Worker {
         }
 
         status = WorkerStatus.STOPPING;
+        WorkerException shutdownFailure = null;
+        try {
+            workerRegistry.register(new WorkerInfo(workerId, WorkerStatus.STOPPING, startedAt));
+        } catch (WorkerException failure) {
+            // Preserve the failure for the caller, but continue draining while heartbeats remain active.
+            shutdownFailure = failure;
+        }
         long deadline = deadlineAfter(config.shutdownTimeout());
         AtomicBoolean interrupted = new AtomicBoolean();
 
@@ -300,13 +308,14 @@ public class Worker {
             try {
                 workerRegistry.deregister(workerId);
             } catch (WorkerException e) {
-                status = WorkerStatus.STOPPED;
-                throw e;
+                if (shutdownFailure == null) shutdownFailure = e;
+                else shutdownFailure.addSuppressed(e);
             }
         }
 
         status = WorkerStatus.STOPPED;
         if (interrupted.get()) Thread.currentThread().interrupt();
+        if (shutdownFailure != null) throw shutdownFailure;
     }
 
     private void abandonActiveClaims() {
@@ -955,7 +964,7 @@ public class Worker {
     }
 
     private void sendHeartbeat() {
-        if (status != WorkerStatus.RUNNING) {
+        if (status != WorkerStatus.RUNNING && status != WorkerStatus.STOPPING) {
             return;
         }
 
@@ -968,28 +977,20 @@ public class Worker {
         }
     }
 
-    private void cleanupAfterFailedStart() {
-        if (acquisitionExecutor != null) {
-            acquisitionExecutor.shutdownNow();
-        }
+    private void cleanupAfterFailedStart(Throwable startupFailure) {
+        cleanup(startupFailure, () -> { if (acquisitionExecutor != null) acquisitionExecutor.shutdownNow(); });
+        cleanup(startupFailure, () -> { if (processingExecutor != null) processingExecutor.shutdownNow(); });
+        cleanup(startupFailure, () -> { if (retryExecutor != null) retryExecutor.shutdownNow(); });
+        cleanup(startupFailure, () -> stopScheduledExecutor(heartbeatExecutor));
+        cleanup(startupFailure, () -> stopScheduledExecutor(claimRenewalExecutor));
+        cleanup(startupFailure, () -> workerRegistry.deregister(workerId));
+    }
 
-        if (processingExecutor != null) {
-            processingExecutor.shutdownNow();
-        }
-
-        if (retryExecutor != null) {
-            retryExecutor.shutdownNow();
-        }
-
-        stopScheduledExecutor(heartbeatExecutor);
-        stopScheduledExecutor(claimRenewalExecutor);
-
+    private static void cleanup(Throwable startupFailure, Runnable action) {
         try {
-            workerRegistry.deregister(workerId);
-        } catch (WorkerException ignored) {
-            /*
-             * Best-effort cleanup.
-             */
+            action.run();
+        } catch (RuntimeException | Error cleanupFailure) {
+            if (cleanupFailure != startupFailure) startupFailure.addSuppressed(cleanupFailure);
         }
     }
 
