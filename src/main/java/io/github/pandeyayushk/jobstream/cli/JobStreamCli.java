@@ -4,6 +4,7 @@ import io.github.pandeyayushk.jobstream.cli.command.ApiCommand;
 import io.github.pandeyayushk.jobstream.cli.command.DlqCommand;
 import io.github.pandeyayushk.jobstream.cli.command.JobCommand;
 import io.github.pandeyayushk.jobstream.cli.command.QueueCommand;
+import io.github.pandeyayushk.jobstream.cli.command.SchedulerCommand;
 import io.github.pandeyayushk.jobstream.cli.command.WorkerCommand;
 import io.github.pandeyayushk.jobstream.config.RuntimeConfig;
 import io.github.pandeyayushk.jobstream.config.RuntimeConfigLoader;
@@ -24,6 +25,7 @@ import java.util.Map;
                 JobCommand.class,
                 QueueCommand.class,
                 WorkerCommand.class,
+                SchedulerCommand.class,
                 DlqCommand.class,
                 ApiCommand.class
         }
