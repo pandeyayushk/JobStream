@@ -141,6 +141,7 @@ public final class SchedulerRuntime implements AutoCloseable {
                 Duration delay;
                 try {
                     poller.pollOnce(config.batchSize());
+                    if (!stopRequested.get()) poller.recoverExpiredClaims(config.batchSize());
                     consecutiveFailures = 0;
                     delay = config.pollInterval();
                 } catch (RuntimeException failure) {

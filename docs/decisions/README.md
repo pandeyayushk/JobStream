@@ -41,9 +41,9 @@ Each ADR should follow this structure:
 - [ADR-013: Process-Local Operational Metrics](ADR-013-process-local-metrics.md) — Accepted for Phase 9 implementation
 - [ADR-014: Redis Queue Registry](ADR-014-redis-queue-registry.md) — Accepted for Phase 9 implementation
 
-## Phase 10 Proposed Decisions
+## Phase 10 Decisions
 - [ADR-015: Independent API, Worker, and Scheduler Processes](ADR-015-independent-runtime-processes.md) — Proposed; process composition and resource ownership
-- [ADR-016: Fenced Worker Claims and Durable Retry Disposition](ADR-016-fenced-worker-claims-and-durable-retries.md) — Proposed; claim recovery and atomic retry/DLQ outcomes
+- [ADR-016: Fenced Worker Claims and Durable Retry Disposition](ADR-016-fenced-worker-claims-and-durable-retries.md) — Accepted and implemented in Phase 10 Step 3
 - [ADR-017: Container and Management API Security Boundary](ADR-017-container-and-api-security.md) — Proposed; authentication, secrets, and network boundary
 
 ## Rule of Thumb

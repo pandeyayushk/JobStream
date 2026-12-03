@@ -10,6 +10,7 @@ import io.github.pandeyayushk.jobstream.persistence.RedisJobRepository;
 import io.github.pandeyayushk.jobstream.queue.RedisJobQueue;
 import io.github.pandeyayushk.jobstream.serialization.JacksonJobSerializer;
 import io.github.pandeyayushk.jobstream.serialization.JobSerializer;
+import io.github.pandeyayushk.jobstream.schedule.RedisSchedulerPoller;
 import io.github.pandeyayushk.jobstream.worker.*;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +21,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -41,6 +44,7 @@ class WorkerRetryIntegrationTest {
     private DeadLetterQueue deadLetterQueue;
 
     private Worker worker;
+    private ScheduledExecutorService scheduler;
 
     @BeforeEach
     void setUp() {
@@ -76,11 +80,18 @@ class WorkerRetryIntegrationTest {
                         client,
                         serializer
                 );
+        RedisSchedulerPoller poller = new RedisSchedulerPoller(client, serializer);
+        scheduler = Executors.newSingleThreadScheduledExecutor();
+        scheduler.scheduleWithFixedDelay(() -> {
+            poller.pollOnce(20);
+            poller.recoverExpiredClaims(20);
+        }, 0, 10, java.util.concurrent.TimeUnit.MILLISECONDS);
     }
 
     @AfterEach
     void tearDown() {
         try {
+            if (scheduler != null) scheduler.shutdownNow();
             if (worker != null
                     && worker.status() != WorkerStatus.STOPPED) {
 

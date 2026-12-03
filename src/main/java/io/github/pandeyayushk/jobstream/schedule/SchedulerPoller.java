@@ -4,4 +4,9 @@ package io.github.pandeyayushk.jobstream.schedule;
 public interface SchedulerPoller {
 
     SchedulerPollResult pollOnce(int batchSize);
+
+    /** Recover at most limit expired Worker claims; older/custom pollers may have no claim protocol. */
+    default int recoverExpiredClaims(int limit) {
+        return 0;
+    }
 }

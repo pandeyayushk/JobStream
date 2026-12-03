@@ -96,7 +96,7 @@ public final class RedisSchedulerPoller implements SchedulerPoller {
             redis.call('SADD', KEYS[5], id)
             redis.call('ZREM', KEYS[1], id)
             redis.call('HDEL', KEYS[2], id)
-            enqueuePriority(KEYS[6], KEYS[7], KEYS[8], KEYS[9], target, id, tonumber(ARGV[7]))
+            enqueuePriority(KEYS[6], KEYS[7], KEYS[8], KEYS[9], target, id, tonumber(ARGV[7]), true)
             return 1
             """;
 
@@ -124,6 +124,7 @@ public final class RedisSchedulerPoller implements SchedulerPoller {
     private final String cursorKey;
     private final Runnable beforeRelease;
     private final String queueRegistryKey;
+    private final io.github.pandeyayushk.jobstream.worker.RedisJobClaimStore claimStore;
 
     public RedisSchedulerPoller(RedisClient client, JobSerializer serializer) {
         this(client, serializer, Clock.systemUTC());
@@ -165,6 +166,7 @@ public final class RedisSchedulerPoller implements SchedulerPoller {
         this.cursorKey = Objects.requireNonNull(cursorKey, "Cursor key cannot be null");
         this.beforeRelease = Objects.requireNonNull(beforeRelease, "Hook cannot be null");
         this.queueRegistryKey = Objects.requireNonNull(queueRegistryKey, "Queue registry key cannot be null");
+        this.claimStore = new io.github.pandeyayushk.jobstream.worker.RedisJobClaimStore(client, serializer);
     }
 
     @Override
@@ -196,6 +198,11 @@ public final class RedisSchedulerPoller implements SchedulerPoller {
         } catch (JedisException e) {
             throw new JobSchedulingException("Redis failure while polling due Jobs", e);
         }
+    }
+
+    @Override
+    public int recoverExpiredClaims(int limit) {
+        return claimStore.recoverExpired(limit);
     }
 
     private List<String> selectDueCandidates(long now, int batchSize) {

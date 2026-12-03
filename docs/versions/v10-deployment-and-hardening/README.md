@@ -1,6 +1,6 @@
 # Phase 10 — Deployment & Production Hardening
 
-**Status: Steps 0–2 implemented; later runtime and deployment milestones remain planned.** Phase 9 is complete. This document replaces the earlier Phase 10 proposal, whose combined `all` mode, configuration framework, and worker-drain guarantees do not match the current architecture or the intended deployment boundary.
+**Status: Steps 0–3 complete.** Later runtime and deployment milestones remain planned. Phase 9 is complete. This document replaces the earlier Phase 10 proposal, whose combined `all` mode, configuration framework, and worker-drain guarantees do not match the current architecture or the intended deployment boundary.
 
 ## 1. Goals and non-goals
 
@@ -18,10 +18,10 @@ Out of scope for this phase: a mandatory combined `all` process, Kubernetes/Helm
 | Configuration | `RuntimeConfigLoader` resolves CLI overrides, then `JOBSTREAM_*` values, then defaults. It produces immutable Redis, API, Worker-settings, and scheduler-settings values. | Worker settings are configuration only; Worker runtime is not implemented. |
 | Redis ownership | API and scheduler compositions each own one application `RedisClient`; services borrow it. API readiness retains an isolated client using the same credentials/timeouts. | No production Worker composition. |
 | API | `jobstream api` runs queue backfill before the listener and starts the bounded JDK HTTP server. Liveness is process-only; readiness PINGs Redis. | API has no built-in authentication; it currently allows remote binding only with explicit `--allow-remote` and warns. |
-| Jobs and queue | Immutable Job records are authoritative; writes use revision CAS. Queue submission and poller release atomically update the Job/indexes and priority queue. Priority is Redis ZSET ordering with FIFO ties. | Queue dequeue removes a JobId from the ready ZSET before Worker persists `PROCESSING`; this is not an atomic claim. |
-| Scheduler | `jobstream scheduler` composes `RedisJobScheduler` and `RedisSchedulerPoller`; it repeatedly calls bounded `pollOnce(batchSize)` with a fixed delay after successful polls and bounded exponential jittered backoff after Redis failures. | Expired Worker claim recovery is deferred until claim records are implemented in Step 3. |
-| Worker | `Worker` has bounded processing concurrency, registration, heartbeat, retry policy, graceful stop timeout, and explicit metrics injection. | No production executor registry/composition. A dequeued JobId can be lost on abrupt process exit; a PROCESSING Job has no claim lease/recovery protocol. |
-| Retry and DLQ | Retry policy/backoff, process-local retry timer, atomic DLQ move/requeue, and retry metadata exist. | Current retry path saves FAILED, then RETRYING, then separately schedules an in-memory timer. Neither the timer nor these multi-operation windows are restart-safe. |
+| Jobs and queue | Immutable Job records are authoritative; writes use revision CAS. Queue submission and poller release atomically update Job/indexes and priority membership. Worker claim atomically removes ready membership, persists PROCESSING and records a fenced lease. | Legacy reconciliation is an operator runbook; no automatic migration command is included. |
+| Scheduler | `jobstream scheduler` composes `RedisJobScheduler` and `RedisSchedulerPoller`; it performs bounded delayed release and expired-claim recovery serially, with fixed delay after successful polls and bounded exponential jittered backoff after Redis failures. | Multi-instance performance still needs operational monitoring. |
+| Worker | Redis-backed `Worker` acquisition uses atomic claim scripts, lease renewal, token-fenced outcomes, and bounded concurrency. | No production executor registry/composition or `worker run` command. External side effects remain at-least-once and may repeat after lease expiry. |
+| Retry and DLQ | Retry/backoff is committed atomically with RETRYING, scheduledAt, and scheduler indexes under verified claim ownership; terminal failure commits DEAD and DLQ membership atomically. | Retry policy identity/version is not persisted across rolling deployments. |
 | Metrics | Five process-local counters and Redis-backed API gauges. | Counters are process-local; API cannot aggregate Worker process counters. |
 
 The executable manifest points to `io.github.pandeyayushk.jobstream.cli.JobStreamCli`. Do not replace it with a new mode dispatcher as part of this design. Preserve the existing `jobstream worker list` inspection command and add the runtime as `jobstream worker run`; add `jobstream scheduler` as a separate command. The Worker `run` command must not replace or change the existing inspection behavior.
@@ -62,7 +62,7 @@ If a poll failure has a `JedisException` in its cause chain, the runtime logs on
 
 Shutdown sets a stop request and wakes an inter-poll wait. It does not interrupt a poll that may be committing Redis work. The scheduler loop runs on a daemon thread; the CLI main thread keeps normal operation alive in `awaitTermination()`. The loop closes its owned composition only after the active poll returns. The command waits for shutdown based on configured Redis timeouts and batch bounds, capped at five minutes. If that bound expires, `close()` reports the timeout and leaves Redis open rather than closing a client still in use. The shutdown hook logs the failure category and returns; because the poller thread is daemon, it cannot keep JVM shutdown alive. If the process remains alive, the composition closes when the poll naturally returns. JVM interruption during an inter-poll wait is restored on the scheduler thread and triggers cleanup.
 
-Expired Worker claim recovery is **not implemented** in this step: claim records and leases do not exist yet. Step 3 will add bounded recovery to this scheduler runtime only after the claim protocol is implemented. Until then, the scheduler handles due delayed Jobs only.
+The Step 3 implementation adds claim lease recovery to this scheduler loop after delayed-job polling. Recovery uses Redis server time and a persistent `ZSCAN` cursor to examine one lease-index page per pass, selecting no more than the configured batch size of expired claims. Redis's `COUNT` is a page-size hint, so it bounds selected candidates rather than the internal traversal cost of a scan page. A page may contain fewer due claims; later passes continue from the stored cursor, which wraps to zero at completion. Each selected claim is atomically revalidated before requeueing to its recorded source queue. The claim and lease indexes are removed only when recovery wins. Real-Redis integration tests cover bounded batches, competing recoverers, stale outcome rejection, and priority preservation.
 
 ### Legacy upgrade and reconciliation
 
@@ -75,34 +75,34 @@ Before new Workers start, perform an audited, bounded reconciliation of authorit
 - **Job without persisted queue identity:** the existing Job schema does not carry a queue name. Resolve identity from a queue membership reference, existing scheduler target, or a verified claim record. If no authoritative reference exists, leave the Job unchanged and require operator intervention.
 - **Multiple, contradictory, malformed, or stale references:** preserve the Job and evidence, report the JobId and reference categories without payload/secrets, and require explicit repair. Never mark reconciliation complete while unresolved candidates are hidden.
 
-The reconciliation tool/runbook must be idempotent, use cursor/batch processing, avoid `KEYS`/`FLUSHDB`, report counts and unresolved IDs safely, and produce a dry-run plan before mutation. Do not claim it can recover a missing queue destination or infer whether arbitrary external side effects occurred.
+Use this as an operator runbook; no automated reconciliation command is implemented. Review candidate sets in bounded/cursor-based reads, avoid `KEYS`/`FLUSHDB`, record unresolved IDs without payloads, and obtain an explicit dry-run repair plan before mutation. Do not claim the procedure can recover a missing queue destination or infer whether arbitrary external side effects occurred.
 
 ## 5. Durable retry: required atomic boundary
 
-### Current behavior and crash windows
+### Previous retry behavior and crash windows
 
-Today Worker persists `PROCESSING -> FAILED`, increments `jobs_failed_total`, evaluates the policy, persists `FAILED -> RETRYING` with retry metadata, increments `jobs_retried_total`, and calls a Worker-local scheduled executor. On timer completion it separately persists `RETRYING -> QUEUED` and enqueues. The current state is therefore:
+Before Step 3, Worker persisted `PROCESSING -> FAILED`, persisted `FAILED -> RETRYING`, then used a Worker-local scheduled executor and later separately persisted `RETRYING -> QUEUED` and enqueued. That former sequence was:
 
 ```text
 PROCESSING --save--> FAILED --save--> RETRYING --local timer--> QUEUED + queue member
 ```
 
-Crashes can leave PROCESSING before failure persistence; FAILED before retry decision/DLQ handling; RETRYING with no timer; or QUEUED after status save but before enqueue. The current scheduler can make a successfully registered RETRYING Job durable, but calling `save(RETRYING)` and then `schedule()` still leaves a crash window between those operations. The unique JobId scheduler member prevents duplicate index entries, but does not fix this missing-registration window or identify an execution attempt.
+Crashes could leave PROCESSING before failure persistence; FAILED before retry decision/DLQ handling; RETRYING with no timer; or QUEUED after status save but before enqueue. Step 3 replaces this Worker path with one token-checked retry disposition that writes RETRYING and scheduler indexes atomically.
 
-### Proposed operation
+### Implemented disposition
 
-Do not implement durable retry as two calls (`repository.save(RETRYING)` then `scheduler.schedule`). Add a Redis-native atomic failure disposition operation after Worker has a valid claim. Java evaluates retry policy and computes a bounded due Instant; a Lua operation then compares the authoritative current revision and claim/fencing token and performs exactly one disposition:
+Durable retry is a Redis-native atomic failure disposition after Worker has a valid claim. Java evaluates retry policy and computes a due Instant; Lua compares the authoritative serialized Job snapshot, claim token and persisted revision, then commits exactly one disposition:
 
 * **Retry allowed:** persist retry count, last failure diagnostics, `RETRYING`, `scheduledAt`, and next revision; update status indexes; insert/update JobId in `jobstream:schedule:delayed` and the destination derived from the token-verified claim record in `jobstream:schedule:targets`. Read priority from the authoritative Job record when the script builds any ready-queue entry; do not add queue name to Job.
 * **Retry exhausted/non-retryable:** persist final failure diagnostics and `DEAD`, increment revision, update status indexes, and push the JobId to `jobstream:queue:dead-letter`.
 
 All involved Redis key types and current claim/state/revision must be validated before the first mutation. This is a new atomic operation because current `RedisJobScheduler.schedule` only atomically updates a pre-existing PENDING/RETRYING Job and its scheduler indexes; current DLQ move expects a separately persisted FAILED snapshot. Keep JobId-only indexes and current priority queue representation. Preserve the original Job priority and destination queue. An atomic single-attempt disposition avoids duplicate retry registration and the FAILED/RETRYING/DLQ multi-write gaps after policy evaluation.
 
-The failure count metric should be recorded only after the disposition script succeeds. On the retry branch, record both failed-attempt and retry-decision counters once; on terminal disposition record failed and DLQ-moved counters once. These remain best-effort process-local metrics and can undercount on process death after Redis commit but before increment. Do not count retries as submissions.
+The failure count metric is recorded only after the disposition script succeeds. On the retry branch, Worker records both failed-attempt and retry-decision counters once; on terminal disposition it records failed and DLQ-moved counters once. These remain best-effort process-local metrics and can undercount on process death after Redis commit but before increment. Retries do not count as submissions.
 
-### Required claim prerequisite and delivery guarantee
+### Claim lifecycle and delivery guarantee
 
-The atomic retry script cannot help if a process dies while a Job is PROCESSING without an observable lease. Before production Worker rollout, introduce an atomic claim/lease protocol. A claim must tie a Job to a worker and unique attempt/fencing token, and must atomically ensure queue removal and QUEUED-to-PROCESSING state/claim registration (or an equally sound reclaimable design). Lease renewal must prove current ownership; stale workers must be unable to commit outcomes after their token has expired/replaced. Recovery scans must be bounded and requeue expired claims safely.
+The implemented claim/lease protocol ties a Job to its source queue, Worker and unique fencing token. It atomically removes ready membership and commits QUEUED-to-PROCESSING with claim indexes. Lease renewal and outcomes verify token and revision; scheduler recovery scans a bounded candidate batch and requeues an expired Job only after invalidating the old token.
 
 Recovery can cause a Job to execute again if a previous executor performed an external side effect and died before recording success. The system cannot provide exactly-once external effects for arbitrary executors. Document at-least-once execution after lease expiry, require idempotency keys/handler idempotence for non-repeatable effects, and fence Redis outcome writes by attempt token. Lease duration, renewal cadence, clock assumptions, and behavior for long pauses must be load/fault tested. A worker shutdown is not cancellation; timeout/interrupt is advisory for executor code.
 
@@ -178,7 +178,7 @@ Docker Compose should define:
 
 - `redis`: pinned Redis image, private bridge network, persistent named volume, authenticated access/ACL, health check using Redis PING, no public host port by default.
 - `api`: JobStream image, `jobstream api`, loopback or proxy-facing bind according to deployment, depends on Redis readiness for startup, HTTP liveness/readiness checks, non-root user, restart-on-failure.
-- `scheduler`: same image, `jobstream scheduler`, no published port, private Redis network, restart-on-failure, bounded shutdown grace. One replica initially; atomic delayed-job release prevents duplicate release, but multi-instance fairness/load behavior still needs operational validation. Expired-claim recovery is not yet implemented.
+- `scheduler`: same image, `jobstream scheduler`, no published port, private Redis network, restart-on-failure, bounded shutdown grace. One replica initially; delayed release and claim recovery use atomic per-Job operations, but multi-instance fairness/load behavior still needs operational validation.
 - `worker`: same image, `jobstream worker run`, no published port, one or more replicas, explicit queue/concurrency/executor config, private Redis network, restart-on-failure and a stop grace period longer than the single global Worker shutdown deadline plus cleanup margin. Keep `jobstream worker list` available as an inspection command.
 
 Build with a multi-stage Java 21 build/runtime image and consume the existing shaded executable JAR; do not add a second packaging system or change the JAR entry point without evidence. Pin image tags (and optionally digests), run as a non-root UID, avoid copying `.git`, secrets, local config, and `target` into the context, and document image update/rollback. `depends_on` readiness helps initial startup only; each process must handle Redis reconnect/failure at runtime.
@@ -191,13 +191,13 @@ Redis health is a real dependency check. API health can use its existing routes.
 |---|---|---|
 | Redis unavailable while API runs | Listener stays alive; readiness returns 503; management/gauge operations return sanitized errors. | Preserve. Reconnect on subsequent requests; never terminate listener due to one Redis failure. |
 | Redis unavailable while Worker executes | Executor may continue; completion/failure writes can fail and Worker catches runtime errors. Job may remain PROCESSING. | Isolate executor from Redis outage, do not falsely acknowledge; retain/recover claim after lease expiry. External side effect may repeat. |
-| Worker crashes after claiming/dequeue | Current queue pop is destructive and no lease exists; item may be lost while record is QUEUED or stuck PROCESSING. | Atomic claim plus lease/reaper; token-fenced completion. At-least-once after lease expiration. |
-| Worker crashes while recording retry | Current FAILED/RETRYING and local timer steps can strand state. | Atomic failure disposition writes RETRYING + scheduler indexes, or DEAD + DLQ, under revision and claim token. Crash before script leaves claim to expire/recover. |
+| Worker crashes after claim | The Job remains PROCESSING with a durable lease record. | Scheduler recovery revalidates and invalidates the expired token, then restores the Job to its recorded source queue. |
+| Worker crashes while recording retry | The single disposition script either commits RETRYING + scheduler indexes or leaves the valid claim intact. | The lease expires and scheduler recovery requeues the Job if disposition did not commit. |
 | Scheduler crashes while polling | Current per-Job Lua release commits completely or leaves indexes; cursor and delayed indexes persist. | Restart same poll loop from Redis; candidates are rediscovered, duplicate release guarded. |
 | Two scheduler instances run | Shared cursor and atomic per-Job release prevent duplicate release; each batch is not atomic. | Supported; monitor contention, allow configured replica count, test repeated concurrent poll cycles. |
 | API restarts while Workers run | API process closes its resources; Redis jobs/workers persist; API process-local counters reset. | Preserve independent process lifecycle; repeat queue backfill before listen; metrics remain local/reset. |
 | Redis restarts and recovers | Redis durability depends on external persistence configuration; clients may fail during outage. | Reconnect within bounded timeout; recovery guarantees depend on Redis persistence/RPO. Document AOF/RDB and backup choices; no data guarantee beyond configured Redis durability. |
-| Job exhausts retries | Worker persists FAILED and moves to DLQ through separate operations; crash between them can leave FAILED. | Atomic terminal disposition to DEAD + DLQ reference; counters best effort after commit. |
+| Job exhausts retries | Fenced terminal disposition atomically writes DEAD and the DLQ reference; counters update after commit. | Preserve. |
 | Container stops during execution | Worker stop stops acquisition and waits, then may interrupt; arbitrary code may ignore it. | Stop claims, bounded cooperative drain, token-fenced outcomes; expire/recover unfinished lease after forced stop. Never describe interrupt as cancellation or exactly-once. |
 
 ## 11. Implementation roadmap and dependencies
@@ -227,22 +227,22 @@ flowchart TD
 | 0 | Architecture and requirements (this document) | Review design, proposed ADRs and risks; no code. |
 | 1 | Runtime configuration and composition | **Complete.** Immutable validated config, secret-safe env/file loading, per-process ownership, partial-init cleanup; existing CLI/API tests remain green. |
 | 2 | Scheduler process runtime | **Complete.** New scheduler command; bounded poll loop, retry/backoff on dependency failures, shutdown and restart tests; no new scheduler data structures. |
-| 3 | Worker claim, lease, and recovery | Atomic claim/state/index protocol, unique fencing tokens bound to source queue identity, bounded lease renewal, and bounded expired-claim recovery owned by the scheduler runtime; reconciliation stops old Workers first and reports ambiguous records for operator repair. Includes concurrency/crash tests and the at-least-once contract. This is a prerequisite for production Worker runtime. |
-| 4 | Durable retry and terminal failure | One Redis atomic disposition for retry+schedule or DEAD+DLQ, revision/claim checks, retry policy/max-attempt tests and deterministic crash-boundary tests. |
+| 3 | Worker claim, lease, and recovery | **Complete.** Atomic claim/state/index protocol, unique fencing tokens bound to source queue identity, lease renewal, atomic retry/DLQ disposition, and bounded scheduler-owned recovery; real-Redis tests pass. Stop old Workers first and manually reconcile ambiguous legacy records; no automated migration tool is included. |
+| 4 | Durable retry and terminal failure | Atomic retry/DLQ disposition is implemented and verified as part of Step 3. Retry-policy identity/versioning remains deferred. |
 | 5 | Worker process runtime | New worker command, executor composition, selected queue/concurrency, heartbeat, signal shutdown, drain timeout, multi-process and lease-expiry tests. |
 | 6 | CLI priority and delayed submission | Priority uses existing atomic submission path; delayed new-job creation uses an atomic create-and-schedule operation, not save-then-schedule; validate flags and preserve current commands. |
 | 7 | API authentication and remote hardening | Auth contract, token secret source, route coverage, constant-time compare, safe 401/403, proxy/TLS guidance, unauthenticated health policy and tests. |
 | 8 | Docker and Compose | Non-root multi-stage image, private Redis network/volume, API/Worker/scheduler services, health semantics, secrets, stop grace, smoke test. |
 | 9 | Final integration | Failure injection, clean Java 21 build/tests, packaged CLI/API/runtime smoke tests, dependency/security review, docs and recovery procedures. |
 
-Step 2 provides due delayed-job polling only. Step 3 extends the scheduler runtime with bounded expired-claim recovery after claim records exist. Step 3 is intentionally ahead of Step 5, even though the initial proposal put Worker runtime first: the current destructive queue pop and unleased PROCESSING state make a production Worker runtime unsafe to advertise. Step 4 depends on both scheduler runtime and claim fencing. Step 6's delayed submission depends on durable retry scheduling semantics but also needs an atomic first-persist path, because `RedisJobScheduler.schedule` currently requires an already persisted Job. Authentication must precede the Compose milestone that allows proxy-facing remote access.
+Step 3 extends the scheduler runtime with bounded expired-claim recovery and changes the Redis-backed Worker path to claims. Step 3 is intentionally ahead of Step 5, even though the initial proposal put Worker runtime first. Step 4's atomic disposition is included and tested with Step 3. Step 6's delayed submission depends on durable retry scheduling semantics but also needs an atomic first-persist path, because `RedisJobScheduler.schedule` currently requires an already persisted Job. Authentication must precede the Compose milestone that allows proxy-facing remote access.
 
-## 12. Proposed ADRs
+## 12. Phase 10 ADRs
 
-These are proposed, not accepted implementation decisions:
+The Phase 10 decisions are:
 
 - [ADR-015: Independent API, Worker, and Scheduler Processes](../../decisions/ADR-015-independent-runtime-processes.md) — process boundaries, resource ownership, and metrics scope.
-- [ADR-016: Fenced Worker Claims and Durable Retry Disposition](../../decisions/ADR-016-fenced-worker-claims-and-durable-retries.md) — at-least-once recovery and atomic retry/DLQ outcome.
+- [ADR-016: Fenced Worker Claims and Durable Retry Disposition](../../decisions/ADR-016-fenced-worker-claims-and-durable-retries.md) — accepted and implemented in Step 3.
 - [ADR-017: Container and Management API Security Boundary](../../decisions/ADR-017-container-and-api-security.md) — loopback default, bearer auth, proxy/TLS, Redis isolation, and secret sources.
 
 ## 13. Risks and unresolved decisions

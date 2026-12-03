@@ -22,17 +22,27 @@ class SchedulerRuntimeTest {
         AtomicInteger inFlight = new AtomicInteger();
         AtomicInteger maxInFlight = new AtomicInteger();
         AtomicInteger polls = new AtomicInteger();
+        AtomicInteger recoveries = new AtomicInteger();
         AtomicBoolean pollThreadDaemon = new AtomicBoolean();
         List<Integer> batches = new ArrayList<>();
         RecordingWaiter waiter = new RecordingWaiter();
-        SchedulerRuntime runtime = new SchedulerRuntime(() -> { }, batch -> {
-            pollThreadDaemon.set(Thread.currentThread().isDaemon());
-            maxInFlight.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
-            batches.add(batch);
-            if (polls.incrementAndGet() == 3) runtimeRef.get().requestStop();
-            inFlight.decrementAndGet();
-            return new SchedulerPollResult(0, 0, 0, 0);
-        }, new SchedulerRuntimeConfig(Duration.ofMillis(250), 17), Duration.ofSeconds(1), waiter, () -> 0.5);
+        SchedulerPoller poller = new SchedulerPoller() {
+            @Override public SchedulerPollResult pollOnce(int batch) {
+                pollThreadDaemon.set(Thread.currentThread().isDaemon());
+                maxInFlight.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
+                batches.add(batch);
+                if (polls.incrementAndGet() == 3) runtimeRef.get().requestStop();
+                inFlight.decrementAndGet();
+                return new SchedulerPollResult(0, 0, 0, 0);
+            }
+            @Override public int recoverExpiredClaims(int limit) {
+                assertEquals(17, limit);
+                recoveries.incrementAndGet();
+                return 0;
+            }
+        };
+        SchedulerRuntime runtime = new SchedulerRuntime(() -> { }, poller,
+                new SchedulerRuntimeConfig(Duration.ofMillis(250), 17), Duration.ofSeconds(1), waiter, () -> 0.5);
         runtimeRef.set(runtime);
 
         runtime.start();
@@ -40,6 +50,7 @@ class SchedulerRuntimeTest {
         runtime.close();
 
         assertEquals(List.of(17, 17, 17), batches);
+        assertEquals(2, recoveries.get());
         assertEquals(1, maxInFlight.get());
         assertTrue(pollThreadDaemon.get());
         assertEquals(List.of(Duration.ofMillis(250), Duration.ofMillis(250)), waiter.delays);

@@ -1,6 +1,6 @@
 # ADR-016: Fenced Worker Claims and Durable Retry Disposition
 
-- **Status:** Proposed for Phase 10; pending Redis schema and implementation review
+- **Status:** Accepted; implemented and integration-tested in Phase 10 Step 3
 - **Date:** 2026-11-29
 - **Deciders:** JobStream maintainers
 
@@ -16,7 +16,17 @@ Retry disposition reads the destination queue from the verified claim record in 
 
 Assign expired-claim recovery to the scheduler runtime, alongside due delayed-job polling. Recovery processes a bounded batch per iteration and uses a shared cursor or equivalent bounded candidate progression so malformed entries cannot starve later claims. For each candidate, a Lua operation obtains/uses Redis server `TIME` where practical, rechecks that the claim is still expired and its token still matches the authoritative claim and Job, invalidates the old fencing token, and atomically changes the Job/indexes and restores its JobId to the recorded source priority queue using priority from the authoritative Job record. Multiple scheduler instances may select the same candidate, but per-claim revalidation and token invalidation ensure at most one recovery wins. The claim record is removed or marked recovered only in that successful script. If all schedulers are unavailable, expired claims remain durable but unrecovered; Workers must not race the scheduler by reclaiming them. Work waits until a scheduler resumes.
 
-The exact Redis key layout and migration procedure require a focused schema review before implementation. Do not mix destructive-dequeue Workers with claim-aware Workers. Stop all old Workers before enabling the claim protocol and reconcile existing data first:
+The Step 3 implementation uses this Redis key layout:
+
+- `jobstream:claims:leases`: sorted set of JobIds scored by lease expiry in epoch milliseconds.
+- `jobstream:claim:<jobId>`: hash containing token, source queue, Worker ID, attempt, persisted revision and lease expiry. It contains no payload, has no TTL, and is removed only by successful disposition or recovery.
+- `jobstream:claims:recovery-cursor`: persistent Redis `ZSCAN` cursor for rotating through the lease index; it has no TTL. Each scheduler pass scans one cursor page (using the requested batch as Redis's `COUNT` hint) and selects at most that many expired claims. A page can contain fewer due claims, so later passes continue from the stored cursor; the cursor wraps to zero when the scan completes.
+
+The authoritative Job remains in `jobstream:job:<jobId>`. Claiming atomically removes the current priority queue member and membership reference, writes PROCESSING with the next revision, updates status indexes, writes the claim hash, and adds the lease index entry. Claim creation and every outcome compare the exact expected serialized Job snapshot; scripts do not convert revisions to Lua numbers. Lease creation, renewal, and expiry checks use Redis `TIME`.
+
+Completion, retry disposition, terminal DLQ disposition, and recovery validate the current token and Job snapshot in Redis. Retry reads the destination from the claim hash and atomically writes RETRYING, scheduledAt, revision/status indexes, and the existing scheduler ZSET/Hash. Terminal disposition atomically writes DEAD, updates indexes, adds the JobId to the existing DLQ List, and removes claim indexes. Recovery is bounded by the batch limit; each selected candidate is revalidated and, if expired, atomically changes PROCESSING to QUEUED, invalidates the token, and restores the JobId to its recorded source priority queue with priority from the authoritative Job. Multiple schedulers can select the same candidate, but only one script can consume its token.
+
+Do not mix destructive-dequeue Workers with claim-aware Workers. Stop all old Workers before enabling the claim protocol and reconcile existing data first:
 
 - `PROCESSING` Jobs without claim records are ambiguous: prior external work may still be running or may have completed. Preserve them for explicit operator disposition; do not automatically retry.
 - `QUEUED` Jobs with no queue membership can be reinserted only if their source queue is established from an unambiguous durable reference. Do not infer a queue from configuration or Job fields.
@@ -47,14 +57,13 @@ The delivery guarantee is at-least-once after lease expiry, not exactly-once. Ex
 - Retry and terminal failure state become restart-recoverable after the atomic operation commits.
 - Metrics remain best-effort and may undercount if the process exits after Redis commit but before the local increment.
 
-## Open questions
+## Remaining operational limits
 
-- Claim-record key layout/indexing and atomic legacy reconciliation strategy.
-- Lease duration, renew interval, recovery batch limit, and scheduler recovery cursor representation.
-- Whether the fencing token belongs only in the claim record or is also copied into the Job record for diagnosis; the claim record remains authoritative for ownership.
-- How to handle Redis failover/clock changes while a lease is active; use Redis `TIME` for lease comparisons where practical.
-- Whether retry-policy identity/version must be persisted to keep backoff stable during rolling deployments.
+- The implementation does not provide an automated legacy reconciliation command. Ambiguous legacy records require operator disposition as described above.
+- No production Worker command or composition is included in Step 3; that remains a later milestone.
+- Retry-policy identity/version is not persisted; retry delay is selected using the active Worker policy before atomic disposition.
+- Redis failover and clock changes remain operational risks; server time is used for lease decisions, while Redis durability and failover semantics are deployment concerns.
 
 ## Implementation notes
 
-The exact key schema, command ordering, data cleanup, and legacy queued/PROCESSING recovery policy must be decided in an implementation ADR or amendment before scripts are written. This proposal does not change Redis schema in Step 0.
+The source queue is claim metadata rather than a Job field. Do not claim exactly-once execution: a process crash can repeat external side effects after lease expiry even though stale attempts cannot commit Redis state.

@@ -35,6 +35,7 @@ public class Worker {
     private final RetryPolicy retryPolicy;
     private final DeadLetterQueue deadLetterQueue;
     private final JobMetrics metrics;
+    private final JobClaimStore claimStore;
 
     private volatile WorkerStatus status;
 
@@ -71,6 +72,24 @@ public class Worker {
             DeadLetterQueue deadLetterQueue,
             WorkerConfig config,
             JobMetrics metrics
+    ) {
+        this(workerId, queue, jobRepository, workerRegistry, executorRegistry, retryPolicy, deadLetterQueue,
+                config, metrics, queue instanceof io.github.pandeyayushk.jobstream.queue.RedisJobQueue redisQueue
+                        ? redisQueue.claimStore() : null);
+    }
+
+    /** Explicit claim-store injection for process composition and deterministic Worker tests. */
+    public Worker(
+            WorkerId workerId,
+            JobQueue queue,
+            JobRepository jobRepository,
+            WorkerRegistry workerRegistry,
+            ExecutorRegistry executorRegistry,
+            RetryPolicy retryPolicy,
+            DeadLetterQueue deadLetterQueue,
+            WorkerConfig config,
+            JobMetrics metrics,
+            JobClaimStore claimStore
     ) {
         this.workerId = Objects.requireNonNull(
                 workerId,
@@ -112,6 +131,7 @@ public class Worker {
                 "WorkerConfig cannot be null"
         );
         this.metrics = Objects.requireNonNull(metrics, "JobMetrics cannot be null");
+        this.claimStore = claimStore;
 
         this.status = WorkerStatus.STOPPED;
     }
@@ -296,10 +316,33 @@ public class Worker {
                     break;
                 }
 
-                Optional<JobId> jobId =
-                        queue.dequeueNonBlocking(
-                                config.queueName()
-                        );
+                if (claimStore != null) {
+                    Optional<JobClaim> claim = claimStore.claimNext(
+                            config.queueName(), workerId.toString(), config.claimLease());
+                    if (claim.isEmpty()) {
+                        processingPermits.release();
+                        try { Thread.sleep(50); }
+                        catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+                        continue;
+                    }
+                    if (status != WorkerStatus.RUNNING) {
+                        // The durable claim remains recoverable by the scheduler after lease expiry.
+                        processingPermits.release();
+                        break;
+                    }
+                    try {
+                        processingExecutor.submit(() -> processClaim(claim.get()));
+                        permitAcquired = false;
+                    } catch (RejectedExecutionException rejected) {
+                        // Do not mutate or release a claim after executor rejection. Scheduler recovery
+                        // owns the bounded, fenced recovery once this lease expires.
+                        processingPermits.release();
+                        if (status != WorkerStatus.RUNNING) break;
+                    }
+                    continue;
+                }
+
+                Optional<JobId> jobId = queue.dequeueNonBlocking(config.queueName());
 
                 if (jobId.isEmpty()) {
                     processingPermits.release();
@@ -375,6 +418,106 @@ public class Worker {
                 }
             }
         }
+    }
+
+    private void processClaim(JobClaim claim) {
+        java.util.concurrent.atomic.AtomicBoolean ownershipLost = new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicReference<java.util.concurrent.ScheduledFuture<?>> renewalRef =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.ScheduledFuture<?> renewal = null;
+        try {
+            renewal = heartbeatExecutor.scheduleAtFixedRate(() -> {
+                try {
+                    if (!claimStore.renew(claim, config.claimLease())) {
+                        ownershipLost.set(true);
+                        java.util.concurrent.ScheduledFuture<?> task = renewalRef.get();
+                        if (task != null) task.cancel(false);
+                    }
+                } catch (RuntimeException unavailable) {
+                    // A failed renewal is fail-closed: no outcome is committed unless Redis
+                    // confirms that this token still owns an unexpired claim.
+                    ownershipLost.set(true);
+                    java.util.concurrent.ScheduledFuture<?> task = renewalRef.get();
+                    if (task != null) task.cancel(false);
+                }
+            }, config.claimRenewInterval().toMillis(), config.claimRenewInterval().toMillis(), TimeUnit.MILLISECONDS);
+            renewalRef.set(renewal);
+
+            Job processing = claim.job();
+            JobExecutor executor = executorRegistry.get(processing.type()).orElse(null);
+            ExecutionResult result = null;
+            Throwable failure = null;
+            if (executor == null) {
+                failure = new IllegalStateException("No executor registered for job type: " + processing.type());
+            } else {
+                try { result = executor.execute(processing); }
+                catch (Throwable thrown) { failure = thrown; }
+                if (failure == null && result == null) failure = new IllegalStateException("Executor returned null ExecutionResult");
+                if (failure == null && !result.isSuccess()) {
+                    ExecutionResult failedResult = result;
+                    failure = failedResult.getErrorCause().orElseGet(() ->
+                            new IllegalStateException(failedResult.getErrorMessage().orElse("Job execution failed")));
+                }
+            }
+            if (ownershipLost.get()) return;
+            if (failure == null) {
+                Job completed = processing.withStatus(JobStatus.COMPLETED)
+                        .withRevision(Math.addExact(processing.revision(), 1));
+                claimStore.complete(claim, completed);
+                JobMetrics.recordSafely(metrics::recordJobCompleted);
+                return;
+            }
+            disposeClaimFailure(claim, failure);
+        } catch (RuntimeException ignored) {
+            // Ownership conflicts and Redis failures must never be converted into a second
+            // failure disposition. The durable claim is recovered after its lease expires.
+        } finally {
+            if (renewal != null) renewal.cancel(false);
+            processingPermits.release();
+        }
+    }
+
+    private void disposeClaimFailure(JobClaim claim, Throwable failure) {
+        Job processing = claim.job();
+        String reason = executionFailureMessage(failure);
+        Job failed = processing.withStatus(JobStatus.FAILED)
+                .withMetadata("failure.reason", reason);
+        boolean retry;
+        try {
+            retry = retryPolicy.shouldRetry(failed, failure) && failed.retryCount() < failed.maxRetries();
+        } catch (RuntimeException policyFailure) {
+            retry = false;
+            reason = "Retry policy evaluation failed";
+        }
+        if (retry) {
+            Job retrying = null;
+            Instant due = null;
+            try {
+                retrying = failed.withRetryAttempt(reason);
+                Duration delay = Objects.requireNonNull(retryPolicy.computeBackoff(retrying));
+                if (delay.isNegative()) throw new IllegalArgumentException("Negative retry delay");
+                due = Instant.now().plus(delay);
+                retrying = retrying.withScheduledAt(due)
+                        .withRevision(Math.addExact(processing.revision(), 1));
+            } catch (RuntimeException invalidRetry) {
+                reason = "Retry backoff could not be calculated";
+                retry = false;
+            }
+            if (retry) {
+                // Redis errors/claim conflicts must escape to the caller's fail-closed path;
+                // they must not be reinterpreted as a terminal application failure.
+                claimStore.retry(claim, Objects.requireNonNull(retrying), Objects.requireNonNull(due));
+                JobMetrics.recordSafely(metrics::recordJobFailed);
+                JobMetrics.recordSafely(metrics::recordJobRetried);
+                return;
+            }
+        }
+        Job dead = failed.withMetadata("failure.reason", reason)
+                .withStatus(JobStatus.DEAD)
+                .withRevision(Math.addExact(processing.revision(), 1));
+        claimStore.deadLetter(claim, dead);
+        JobMetrics.recordSafely(metrics::recordJobFailed);
+        JobMetrics.recordSafely(metrics::recordJobMovedToDlq);
     }
 
     private void processJob(JobId jobId) {

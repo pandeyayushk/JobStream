@@ -470,6 +470,15 @@ public final class Job {
         );
     }
 
+    /** Scheduler-only lifecycle transition after an expired fenced claim is atomically invalidated. */
+    public Job withExpiredClaimRecovery() {
+        if (status != JobStatus.PROCESSING) {
+            throw new IllegalStateException("Only processing jobs can recover from an expired claim");
+        }
+        return new Job(id, type, JobStatus.QUEUED, payload, createdAt, nextUpdatedAt(), metadata,
+                retryCount, maxRetries, lastErrorReason, lastFailedAt, priority, scheduledAt, revision);
+    }
+
     public JobId id() {
         return id;
     }

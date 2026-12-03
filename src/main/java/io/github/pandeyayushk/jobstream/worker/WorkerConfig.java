@@ -4,7 +4,12 @@ import java.time.Duration;
 import java.util.Objects;
 
 public record WorkerConfig(String queueName, int concurrency, Duration heartbeatInterval, Duration heartbeatTtl,
-        Duration shutdownTimeout) {
+        Duration shutdownTimeout, Duration claimLease, Duration claimRenewInterval) {
+    public WorkerConfig(String queueName, int concurrency, Duration heartbeatInterval, Duration heartbeatTtl,
+                        Duration shutdownTimeout) {
+        this(queueName, concurrency, heartbeatInterval, heartbeatTtl, shutdownTimeout,
+                Duration.ofSeconds(60), Duration.ofSeconds(15));
+    }
     public WorkerConfig{
         Objects.requireNonNull(queueName,"Queue name can not be null");
         if(queueName.isBlank())throw new IllegalArgumentException("Queue name can not be blank");
@@ -19,6 +24,12 @@ public record WorkerConfig(String queueName, int concurrency, Duration heartbeat
         Objects.requireNonNull(shutdownTimeout,"Shutdown Timeout cannot be null");
         if(shutdownTimeout.isZero()||shutdownTimeout.isNegative())throw new IllegalArgumentException("Shutdown Timeout must be greater than zero");
         if(heartbeatInterval.compareTo(heartbeatTtl)>=0)throw new IllegalArgumentException("Heartbeat Interval must be less than HeartBeatTtl");
+        Objects.requireNonNull(claimLease, "Claim lease cannot be null");
+        Objects.requireNonNull(claimRenewInterval, "Claim renewal interval cannot be null");
+        if (claimLease.isNegative() || claimLease.isZero() || claimRenewInterval.isNegative() || claimRenewInterval.isZero()
+                || claimRenewInterval.compareTo(claimLease) >= 0) {
+            throw new IllegalArgumentException("Claim lease and renewal interval must be positive, with renewal before expiry");
+        }
     }
 
     public static WorkerConfig defaults(){
