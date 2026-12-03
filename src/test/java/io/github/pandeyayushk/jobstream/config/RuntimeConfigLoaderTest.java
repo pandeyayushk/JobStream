@@ -88,6 +88,61 @@ class RuntimeConfigLoaderTest {
     }
 
     @Test
+    void loadsApiBearerTokenFromEnvironmentAndRedactsConfiguration() {
+        String token = "apiSecretToken_0123456789abcdef";
+        RuntimeConfig config = RuntimeConfigLoader.load(Map.of(), Map.of(
+                RuntimeConfigLoader.API_AUTH_TOKEN, token));
+
+        assertTrue(config.apiAuthentication().enabled());
+        assertTrue(config.apiAuthentication().matches(token));
+        assertFalse(config.apiAuthentication().matches("short"));
+        assertFalse(config.toString().contains(token));
+        assertFalse(config.apiAuthentication().toString().contains(token));
+    }
+
+    @Test
+    void readsApiTokenFileAndRejectsConflictingEmptyOrInvalidSources() throws Exception {
+        Path secret = tempDir.resolve("api-token");
+        String token = "fileApiToken_0123456789abcdef";
+        Files.writeString(secret, token + "\r\n");
+        RuntimeConfig config = RuntimeConfigLoader.load(Map.of(), Map.of(
+                RuntimeConfigLoader.API_AUTH_TOKEN_FILE, secret.toString()));
+        assertTrue(config.apiAuthentication().matches(token));
+        assertFalse(config.toString().contains(token));
+
+        IllegalArgumentException conflict = assertThrows(IllegalArgumentException.class,
+                () -> RuntimeConfigLoader.load(Map.of(), Map.of(
+                        RuntimeConfigLoader.API_AUTH_TOKEN, token,
+                        RuntimeConfigLoader.API_AUTH_TOKEN_FILE, secret.toString())));
+        assertFalse(conflict.getMessage().contains(token));
+
+        Files.writeString(secret, "  \n");
+        IllegalArgumentException empty = assertThrows(IllegalArgumentException.class,
+                () -> RuntimeConfigLoader.load(Map.of(), Map.of(
+                        RuntimeConfigLoader.API_AUTH_TOKEN_FILE, secret.toString())));
+        assertFalse(empty.getMessage().contains(token));
+        assertThrows(IllegalArgumentException.class, () -> RuntimeConfigLoader.load(Map.of(), Map.of(
+                RuntimeConfigLoader.API_AUTH_TOKEN_FILE, tempDir.toString())));
+        assertThrows(IllegalArgumentException.class, () -> RuntimeConfigLoader.load(Map.of(), Map.of(
+                RuntimeConfigLoader.API_AUTH_TOKEN_FILE, tempDir.resolve("missing-token").toString())));
+    }
+
+    @Test
+    void rejectsApiTokensOnCliAndInvalidTokensWithoutEchoingValues() {
+        String token = "should-not-appear-in-errors";
+        IllegalArgumentException cliFailure = assertThrows(IllegalArgumentException.class,
+                () -> RuntimeConfigLoader.load(Map.of(RuntimeConfigLoader.API_AUTH_TOKEN, token), Map.of()));
+        assertFalse(cliFailure.getMessage().contains(token));
+
+        for (String invalid : new String[]{"", "   ", "token with spaces", "=="}) {
+            IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                    () -> RuntimeConfigLoader.load(Map.of(), Map.of(
+                            RuntimeConfigLoader.API_AUTH_TOKEN, invalid)));
+            if (!invalid.isEmpty()) assertFalse(failure.getMessage().contains(invalid));
+        }
+    }
+
+    @Test
     void rejectsInvalidValuesWithoutEchoingConfiguredValue() {
         assertThrows(IllegalArgumentException.class, () -> loadEnv(RuntimeConfigLoader.REDIS_HOST, " "));
         assertThrows(IllegalArgumentException.class, () -> loadEnv(RuntimeConfigLoader.REDIS_PORT, "99999"));

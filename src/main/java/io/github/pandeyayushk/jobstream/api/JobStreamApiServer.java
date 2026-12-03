@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import io.github.pandeyayushk.jobstream.config.ApiConfig;
+import io.github.pandeyayushk.jobstream.config.ApiAuthenticationConfig;
 import io.github.pandeyayushk.jobstream.serialization.JacksonJsonCodec;
 
 import java.io.IOException;
@@ -28,6 +29,8 @@ public final class JobStreamApiServer implements AutoCloseable {
     private final ReadinessCheck readinessCheck;
     private final JacksonJsonCodec jsonCodec;
     private final ApiManagementDependencies managementDependencies;
+    private final ApiAuthenticationConfig authenticationConfig;
+    private final BearerTokenAuthenticator authenticator;
     private Lifecycle lifecycle = Lifecycle.NEW;
     private HttpServer server;
     private ThreadPoolExecutor executor;
@@ -37,7 +40,7 @@ public final class JobStreamApiServer implements AutoCloseable {
             ReadinessCheck readinessCheck,
             JacksonJsonCodec jsonCodec
     ) {
-        this(config, readinessCheck, jsonCodec, null);
+        this(config, readinessCheck, jsonCodec, null, ApiAuthenticationConfig.disabled());
     }
 
     /** Creates a server with management routes backed by injected application services. */
@@ -47,12 +50,26 @@ public final class JobStreamApiServer implements AutoCloseable {
             JacksonJsonCodec jsonCodec,
             ApiManagementDependencies managementDependencies
     ) {
+        this(config, readinessCheck, jsonCodec, managementDependencies, ApiAuthenticationConfig.disabled());
+    }
+
+    /** Creates a server with explicit bearer authentication for protected routes. */
+    public JobStreamApiServer(
+            ApiConfig config,
+            ReadinessCheck readinessCheck,
+            JacksonJsonCodec jsonCodec,
+            ApiManagementDependencies managementDependencies,
+            ApiAuthenticationConfig authenticationConfig
+    ) {
         this.config = Objects.requireNonNull(config, "API config cannot be null");
         this.readinessCheck = Objects.requireNonNull(
                 readinessCheck, "Readiness check cannot be null"
         );
         this.jsonCodec = Objects.requireNonNull(jsonCodec, "JSON codec cannot be null");
         this.managementDependencies = managementDependencies;
+        this.authenticationConfig = Objects.requireNonNull(
+                authenticationConfig, "API authentication config cannot be null");
+        this.authenticator = new BearerTokenAuthenticator(this.authenticationConfig);
     }
 
     /** Starts the server once. Construction alone does not bind or start it. */
@@ -77,10 +94,10 @@ public final class JobStreamApiServer implements AutoCloseable {
             server.createContext("/health/ready", new RouteHandler(Route.READY));
             if (managementDependencies != null) {
                 server.createContext("/metrics", new ManagementApiHandler(
-                        managementDependencies, config.maxRequestBodyBytes(), jsonCodec
+                        managementDependencies, config.maxRequestBodyBytes(), jsonCodec, authenticationConfig
                 ));
                 server.createContext("/api/v1/", new ManagementApiHandler(
-                        managementDependencies, config.maxRequestBodyBytes(), jsonCodec
+                        managementDependencies, config.maxRequestBodyBytes(), jsonCodec, authenticationConfig
                 ));
             }
             server.createContext("/", new RouteHandler(Route.NOT_FOUND));
@@ -187,6 +204,7 @@ public final class JobStreamApiServer implements AutoCloseable {
                     sendError(exchange, ApiException.methodNotAllowed());
                     return;
                 }
+                if (route == Route.READY) authenticator.authorize(exchange);
                 if (route == Route.LIVE) {
                     sendJson(exchange, 200, new HealthResponse("UP"));
                 } else {
@@ -196,6 +214,8 @@ public final class JobStreamApiServer implements AutoCloseable {
                 // The peer may close its connection before receiving a response.
                 LOGGER.log(Level.FINE, "HTTP client disconnected before response completed");
                 throw e;
+            } catch (ApiException e) {
+                sendError(exchange, e);
             } catch (RuntimeException e) {
                 LOGGER.log(Level.SEVERE, "Unexpected HTTP API handler failure ({0})",
                         e.getClass().getSimpleName());

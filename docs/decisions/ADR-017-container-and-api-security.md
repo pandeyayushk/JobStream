@@ -1,20 +1,20 @@
 # ADR-017: Container and Management API Security Boundary
 
-- **Status:** Proposed for Phase 10; pending implementation review
-- **Date:** 2026-11-29
+- **Status:** Accepted; API bearer authentication implemented in Phase 10 Step 7. Container deployment remains planned.
+- **Date:** 2026-12-04
 - **Deciders:** JobStream maintainers
 
 ## Context
 
-The Phase 9 API has no built-in authentication. It binds to loopback by default and requires explicit opt-in for a non-loopback address. Phase 10 proposes containerized API, Worker, scheduler, and Redis processes. Exposing the management API or Redis directly would create an unauthenticated administrative surface.
+The operator API binds to loopback by default. Phase 10 adds an optional bearer-token gate and permits non-loopback binding only when a token is configured and the operator also opts in explicitly. Container deployment remains planned. Exposing management routes or Redis beyond trusted network boundaries would create an administrative security risk.
 
 ## Decision
 
-Keep the API loopback-bound by default. Before recommending remote API access, add bearer-token authentication to every management route, compare tokens without content-dependent early exit, source secrets from environment or mounted secret files, and never accept secrets in command-line arguments or URLs. Keep liveness unauthenticated; readiness access policy must be explicit. Do not trust forwarded identity headers unless the listener is reachable only from the configured trusted proxy.
+Keep the API loopback-bound by default. When configured, a single bearer token protects all management routes and readiness; liveness remains unauthenticated. For backward-compatible local development, a loopback listener with no configured token remains unauthenticated. Compare fixed-length token digests, source the token from exactly one of `JOBSTREAM_API_AUTH_TOKEN` or `JOBSTREAM_API_AUTH_TOKEN_FILE`, and never accept secrets in command-line arguments, URLs, or cookies. Reject non-loopback binding unless both a token and explicit `--allow-remote` opt-in are present. Do not trust forwarded identity headers.
 
 Terminate TLS at a trusted reverse proxy/ingress; the API itself does not promise TLS. Restrict proxy-to-API and application-to-Redis traffic to private networks. Do not publish Redis ports in the default Compose topology. Use Redis authentication/ACLs, non-root containers, pinned base image versions, and mounted secret files where deployment tooling supports them. Keep existing request-size limits and sanitized error responses.
 
-Bearer auth does not make unrestricted public exposure safe by itself. Network restrictions, TLS, secret rotation, proxy trust, rate limiting, and audit/log policy remain explicit deployment concerns.
+Bearer authentication does not make unrestricted public exposure safe by itself. TLS must terminate at a trusted reverse proxy or ingress, and network paths to a remote listener must be restricted to trusted proxies. Authorization headers must be redacted from proxy/application logs. JobStream does not implement TLS termination, proxy identity authentication, or rate limiting. Token rotation and audit/log policy remain operator responsibilities.
 
 ## Alternatives considered
 
@@ -32,4 +32,4 @@ Bearer auth does not make unrestricted public exposure safe by itself. Network r
 
 ## Implementation notes
 
-Authentication, secret-file support, Compose topology, and proxy guidance require tests. Do not implement them as part of Phase 10 Step 0.
+Phase 10 Step 7 implements environment/file token loading, mutual-exclusion and value validation, digest-only configuration representation, centralized route checks, sanitized 401 responses with `WWW-Authenticate`, and the remote-binding gate. Readiness requires a token when one is configured; liveness does not. Container topology, TLS termination, rate limiting, and proxy identity handling remain unimplemented.

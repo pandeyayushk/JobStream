@@ -3,6 +3,7 @@ package io.github.pandeyayushk.jobstream.cli.command;
 import io.github.pandeyayushk.jobstream.cli.CliContext;
 import io.github.pandeyayushk.jobstream.cli.JobStreamCli;
 import io.github.pandeyayushk.jobstream.config.ApiConfig;
+import io.github.pandeyayushk.jobstream.config.ApiAuthenticationConfig;
 import io.github.pandeyayushk.jobstream.config.RedisConfig;
 import io.github.pandeyayushk.jobstream.queue.QueueRegistry;
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -49,7 +51,8 @@ class ApiCommandIntegrationTest {
 
     @Test
     void apiCommandHelpDoesNotInitializeRedisAndShowsRuntimeOptions() {
-        JobStreamCli cli = new JobStreamCli();
+        String token = "helpSecretMustNotAppear_123456789";
+        JobStreamCli cli = new JobStreamCli(java.util.Map.of("JOBSTREAM_API_AUTH_TOKEN", token));
         java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
         CommandLine commandLine = JobStreamCli.createCommandLine(cli);
         commandLine.setOut(new java.io.PrintWriter(output, true));
@@ -59,6 +62,8 @@ class ApiCommandIntegrationTest {
         assertTrue(help.contains("--bind-address"));
         assertTrue(help.contains("--api-port"));
         assertTrue(help.contains("--allow-remote"));
+        assertTrue(help.contains("JOBSTREAM_API_AUTH_TOKEN"));
+        assertFalse(help.contains(token));
         cli.close();
     }
 
@@ -70,12 +75,52 @@ class ApiCommandIntegrationTest {
         commandLine.setErr(new java.io.PrintWriter(errors, true));
 
         assertEquals(1, commandLine.execute("api", "--bind-address", "0.0.0.0"));
-        assertTrue(errors.toString().contains("requires --allow-remote"));
+        assertTrue(errors.toString().contains("requires a configured API bearer token"));
         assertFalse(errors.toString().contains("password"));
-        ApiCommand.validateBinding("0.0.0.0", true);
+        ApiAuthenticationConfig authentication = ApiAuthenticationConfig.bearerToken("highEntropyToken_1234567890");
+        assertThrows(IllegalArgumentException.class,
+                () -> ApiCommand.validateBinding("0.0.0.0", true, ApiAuthenticationConfig.disabled()));
+        assertThrows(IllegalArgumentException.class,
+                () -> ApiCommand.validateBinding("0.0.0.0", false, authentication));
+        assertDoesNotThrow(() -> ApiCommand.validateBinding("0.0.0.0", true, authentication));
+        assertDoesNotThrow(() -> ApiCommand.validateBinding("127.0.0.1", false, ApiAuthenticationConfig.disabled()));
         assertTrue(ApiCommand.isLoopback(ApiConfig.DEFAULT_BIND_ADDRESS));
         assertFalse(ApiCommand.isLoopback("0.0.0.0"));
         cli.close();
+    }
+
+    @Test
+    void apiCommandStartsRemoteOnlyWithTokenAndExplicitOptIn() throws Exception {
+        String token = "testRemoteBearerToken_1234567890";
+        JobStreamCli cli = new JobStreamCli(java.util.Map.of(
+                "JOBSTREAM_API_AUTH_TOKEN", token));
+        CommandLine commandLine = JobStreamCli.createCommandLine(cli);
+        ApiCommand command = (ApiCommand) commandLine.getSubcommands().get("api").getCommand();
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<Integer> result = executor.submit(() -> commandLine.execute(
+                    "--host", "localhost", "--port", "6379", "api", "--bind-address", "0.0.0.0",
+                    "--api-port", "0", "--allow-remote"));
+            assertTrue(command.awaitStarted(10, TimeUnit.SECONDS));
+            int port = command.currentBoundPort();
+            HttpResponse<String> rejected = HttpClient.newHttpClient().send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/metrics"))
+                            .timeout(Duration.ofSeconds(3)).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(401, rejected.statusCode());
+            HttpResponse<String> allowed = HttpClient.newHttpClient().send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/metrics"))
+                            .header("Authorization", "Bearer " + token)
+                            .timeout(Duration.ofSeconds(3)).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, allowed.statusCode());
+            command.requestStop();
+            assertEquals(0, result.get(5, TimeUnit.SECONDS));
+        } finally {
+            command.requestStop();
+            cli.close();
+            executor.shutdownNow();
+        }
     }
 
     @Test

@@ -1,6 +1,6 @@
 # Phase 10 — Deployment & Production Hardening
 
-**Status: Steps 0–6 complete.** Authentication, container deployment, and final release hardening remain planned. Phase 9 is complete. This document replaces the earlier Phase 10 proposal, whose combined `all` mode and general-purpose configuration framework do not match the current architecture or intended deployment boundary.
+**Status: Steps 0–7 complete.** Container deployment and final release hardening remain planned. Phase 9 is complete. This document replaces the earlier Phase 10 proposal, whose combined `all` mode and general-purpose configuration framework do not match the current architecture or intended deployment boundary.
 
 ## 1. Goals and non-goals
 
@@ -15,9 +15,9 @@ Out of scope for this phase: a mandatory combined `all` process, Kubernetes/Helm
 | Area | Implemented capability | Production gap |
 |---|---|---|
 | Packaging and CLI | Maven Shade produces an executable JAR whose entry point is `JobStreamCli`; Picocli has `api`, `scheduler`, `job`, `queue`, `worker list`, and `worker run` commands. | `Main` remains a placeholder and is not the JAR manifest entry point. |
-| Configuration | `RuntimeConfigLoader` resolves CLI overrides, then `JOBSTREAM_*` values, then defaults. It produces immutable Redis, API, Worker, and scheduler settings. | Executor registrations must be supplied by an application provider on the runtime classpath. |
+| Configuration | `RuntimeConfigLoader` resolves CLI overrides, then `JOBSTREAM_*` values, then defaults; API bearer secrets are environment/file-only and represented in config by a redacted digest. | Executor registrations must be supplied by an application provider on the runtime classpath. |
 | Redis ownership | API, scheduler, and Worker compositions each own one application `RedisClient`; services borrow it. API readiness retains an isolated client using the same credentials/timeouts. | Worker runtime is one queue per process; no multi-queue fairness policy exists. |
-| API | `jobstream api` runs queue backfill before the listener and starts the bounded JDK HTTP server. Liveness is process-only; readiness PINGs Redis. | API has no built-in authentication; it currently allows remote binding only with explicit `--allow-remote` and warns. |
+| API | `jobstream api` runs queue backfill before the listener and starts the bounded JDK HTTP server. Configured bearer authentication protects management and readiness routes; liveness remains unauthenticated. | Remote binding also requires `--allow-remote`; TLS, proxy/network restrictions, and deployment hardening remain operator responsibilities. |
 | Jobs and queue | Immutable Job records are authoritative; writes use revision CAS. Queue submission and poller release atomically update Job/indexes and priority membership. Worker claim atomically removes ready membership, persists PROCESSING and records a fenced lease. | Legacy reconciliation is an operator runbook; no automatic migration command is included. |
 | Scheduler | `jobstream scheduler` composes `RedisJobScheduler` and `RedisSchedulerPoller`; it performs bounded delayed release and expired-claim recovery serially, with fixed delay after successful polls and bounded exponential jittered backoff after Redis failures. | Multi-instance performance still needs operational monitoring. |
 | Worker | `jobstream worker run` composes a claim-aware Worker with explicit ServiceLoader executor registrations, independent bounded heartbeat and lease-renewal executors, token-fenced outcomes, and per-process bounded concurrency. | External side effects remain at-least-once and may repeat after lease expiry; handlers must account for retries and duplicates. |
@@ -162,13 +162,15 @@ The following configuration and lifecycle foundation is implemented. The keys li
 | Redis command/socket timeout | `--redis-command-timeout-ms` | `JOBSTREAM_REDIS_COMMAND_TIMEOUT_MS` | `2000` ms | 1 ms–5 min |
 | API bind address | `api --bind-address` | `JOBSTREAM_API_BIND_ADDRESS` | `127.0.0.1` | Valid address; non-loopback still requires `--allow-remote` |
 | API port | `api --api-port` | `JOBSTREAM_API_PORT` | `8080` | 0–65535 (`0` supports ephemeral binding/tests) |
+| API bearer token | None (never accepted on CLI) | `JOBSTREAM_API_AUTH_TOKEN` | Unset | Nonempty bearer-token syntax; mutually exclusive with token file |
+| API bearer token file | None | `JOBSTREAM_API_AUTH_TOKEN_FILE` | Unset | Readable regular UTF-8 file, nonempty; one final line ending is removed |
 | Worker queue | `--worker-queue` | `JOBSTREAM_WORKER_QUEUE` | `default` | Nonblank |
 | Worker concurrency | `--worker-concurrency` | `JOBSTREAM_WORKER_CONCURRENCY` | `4` | 1–256 |
 | Worker shutdown timeout | `--worker-shutdown-timeout-ms` | `JOBSTREAM_WORKER_SHUTDOWN_TIMEOUT_MS` | `30000` ms | 1 ms–10 min |
 | Scheduler poll interval | `scheduler --poll-interval-ms` or root `--scheduler-poll-interval-ms` | `JOBSTREAM_SCHEDULER_POLL_INTERVAL_MS` | `250` ms | 1 ms–5 min |
 | Scheduler batch size | `scheduler --batch-size` or root `--scheduler-batch-size` | `JOBSTREAM_SCHEDULER_BATCH_SIZE` | `100` | 1–10000 |
 
-For non-secret settings, precedence is explicit CLI option, then environment value, then the documented default. A supplied but invalid value fails validation; it is never silently replaced by a lower-precedence value. Passwords are intentionally excluded from CLI options: configure exactly one of the password environment variable or file key. Password files are UTF-8; one final line ending is removed, but other whitespace is preserved. Empty/unreadable files fail startup. Configuration representations redact the password and validation messages do not echo configured values.
+For non-secret settings, precedence is explicit CLI option, then environment value, then the documented default. A supplied but invalid value fails validation; it is never silently replaced by a lower-precedence value. Redis passwords and API bearer tokens are intentionally excluded from CLI options. Configure exactly one source per secret: the Redis password environment variable or file key, and separately the API token environment variable or file key. Secret files are UTF-8; one final line ending is removed, but other whitespace is preserved. Empty/unreadable files fail startup. Configuration representations redact Redis credentials and retain only a fixed-length digest for the API token.
 
 The API, scheduler, and Worker clients are created by `JedisRedisClientFactory` using configured credentials and timeouts. `RedisApplicationComposition` performs PING before exposing the client and owns its idempotent close. `RedisReadinessCheck` constructs a separate short-lived client from the same `RedisConfig`, including password and timeouts. Worker settings are consumed by `WorkerProcessComposition` from Step 5.
 
@@ -176,9 +178,9 @@ API authentication configuration should remain separate from Redis authenticatio
 
 ## 8. API security and remote access
 
-Phase 9 binds to loopback by default and warns on explicit remote binding, but has no authentication. Phase 10 should add API authentication before recommending remote listener exposure. Preferred initial mechanism: bearer token authentication on all management routes, constant-time token comparison, secret provided by environment/file, no token in URLs, and uniform sanitized 401/403 responses. Keep `/health/live` unauthenticated for local/container liveness; decide whether readiness is private-network-only or separately accessible. Rate limiting is not claimed unless implemented.
+Step 7 implements one bearer token configured through exactly one of `JOBSTREAM_API_AUTH_TOKEN` or `JOBSTREAM_API_AUTH_TOKEN_FILE`. Tokens are never accepted on the command line, in URLs, or in cookies. The runtime configuration keeps a SHA-256 digest rather than the token and redacts its representation. The server requires exactly one syntactically valid `Authorization: Bearer <token>` value on management routes and readiness when a token is configured. All authentication failures return the same sanitized 401 envelope and `WWW-Authenticate: Bearer`. Liveness is always unauthenticated. For backward-compatible local development, loopback with no configured token remains unauthenticated; non-loopback startup is rejected without a configured token.
 
-Do not claim bearer-token handling alone makes public exposure safe. TLS should terminate at a trusted reverse proxy or ingress; restrict network access to that proxy, apply request size limits already present, redact authorization headers, and use private Redis networking plus Redis ACL/authentication. Compose secrets should be mounted as files where supported rather than embedded in committed YAML. Container processes run as non-root, expose only the API port, and do not publish Redis outside the compose network by default. Use Redis persistence with an explicit volume and backup/restore instructions; persistence settings and RPO/RTO remain deployment decisions, not guarantees of the JobStream application.
+Remote binding requires both a configured token and `api --allow-remote`; startup logs a warning without secret values. This bearer check does not make unrestricted public exposure safe. TLS must terminate at a trusted reverse proxy or ingress; restrict network access to that proxy, redact Authorization headers in proxy logs, and never trust forwarded identity headers from arbitrary clients. JobStream does not implement TLS termination or rate limiting. Keep Redis on a private network and protect it with Redis ACL/authentication. Compose secrets should be mounted as files where supported rather than embedded in committed YAML. Container processes run as non-root and do not publish Redis outside the private network by default. Redis persistence, backup/restore, RPO, and RTO remain deployment decisions rather than application guarantees.
 
 ## 9. Deployment topology proposal
 
@@ -239,7 +241,7 @@ flowchart TD
 | 4 | Durable retry and terminal failure | Atomic retry/DLQ disposition is implemented and verified as part of Step 3. Retry-policy identity/versioning remains deferred. |
 | 5 | Worker process runtime | **Complete.** `worker run`, ServiceLoader executor composition, selected queue/concurrency, heartbeats and isolated lease renewals, global bounded shutdown, multi-Worker claim competition and lease-expiry tests. |
 | 6 | CLI priority and delayed submission | **Complete.** `--priority` and `--delay-ms` preserve existing commands; delayed Job creation atomically writes the PENDING record and scheduler indexes; immediate submission remains on the existing atomic queue path. |
-| 7 | API authentication and remote hardening | Auth contract, token secret source, route coverage, constant-time compare, safe 401/403, proxy/TLS guidance, unauthenticated health policy and tests. |
+| 7 | API authentication and remote hardening | **Complete.** Environment/file bearer token, constant-time digest comparison, protected management/readiness routes, public liveness, remote-binding gate, and authentication tests. TLS termination, proxy restrictions, and rate limiting are not implemented by JobStream. |
 | 8 | Docker and Compose | Non-root multi-stage image, private Redis network/volume, API/Worker/scheduler services, health semantics, secrets, stop grace, smoke test. |
 | 9 | Final integration | Failure injection, clean Java 21 build/tests, packaged CLI/API/runtime smoke tests, dependency/security review, docs and recovery procedures. |
 
@@ -261,7 +263,7 @@ The Phase 10 decisions are:
 4. **DLQ atomic semantics:** the new terminal failure disposition must preserve failure diagnostics, retry counts and existing manual requeue semantics while avoiding duplicate DLQ list members on retries.
 5. **Queue selection fairness:** initial one-queue-per-Worker avoids starvation policy questions; multi-queue selection needs weighted/round-robin semantics before being exposed.
 6. **Executor provisioning:** the repository has no production job-type executors. Define plugin/config loading or an application module before shipping a Worker image that can only report missing executors.
-7. **Authentication:** choose token rotation, multiple accepted credentials, readiness policy and proxy trust headers. Do not trust forwarded identity headers unless the listener is reachable only from the trusted proxy.
+7. **Authentication operations:** define token generation/rotation cadence and deployment process. The API currently accepts one token; do not trust forwarded identity headers unless the listener is reachable only from the trusted proxy.
 8. **Redis durability and HA:** AOF/RDB policy, backup/restore, replication/failover, ACL scope, and measurable RPO/RTO are deployment-level decisions. Redis restart alone does not imply data recovery.
 9. **Jedis timeouts/pooling:** current code uses `RedisClient`; choose and test bounded connect/read behavior and whether each independent process needs a client pool under expected concurrency.
 10. **Image supply chain:** choose base image patching cadence, digest pinning, SBOM/scanning and release artifact provenance.

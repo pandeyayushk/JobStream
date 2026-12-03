@@ -47,7 +47,7 @@ JobScheduler
   -> Worker acquires JobId and loads the authoritative Job
 ```
 
-API startup uses `CliContext` to create the authoritative Job repository, submission coordinator, queue/worker registries, DLQ, and shared process-local metrics. The same Redis configuration (including optional `JOBSTREAM_REDIS_PASSWORD`) is passed to the application client and readiness check. Legacy queue backfill runs before the HTTP listener starts. The API binds to loopback by default; remote binding requires explicit opt-in and a trusted authenticated proxy or equivalent network controls.
+API startup uses `CliContext` to create the authoritative Job repository, submission coordinator, queue/worker registries, DLQ, and shared process-local metrics. The same Redis configuration (including optional `JOBSTREAM_REDIS_PASSWORD`) is passed to the application client and readiness check. Legacy queue backfill runs before the HTTP listener starts. The API binds to loopback by default. Optional bearer authentication uses `JOBSTREAM_API_AUTH_TOKEN` or `JOBSTREAM_API_AUTH_TOKEN_FILE`; non-loopback binding requires both a configured token and explicit `--allow-remote`, plus a trusted authenticated TLS proxy or equivalent network controls. Liveness remains unauthenticated; readiness and management routes require a bearer token when configured. With no token, only loopback binding is permitted and existing local-development behavior remains available.
 
 API counters are process-local. The API command does not start a Worker, so a separately deployed Worker process has its own metrics and those counters are not reflected by this API's `/metrics`. `Worker` supports explicit metrics injection for a future runtime composition.
 

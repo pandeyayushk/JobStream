@@ -44,16 +44,27 @@ final class ManagementApiHandler implements HttpHandler {
     private final int maxBodyBytes;
     private final JacksonJsonCodec codec;
     private final ApiMetricsProvider metricsProvider;
+    private final BearerTokenAuthenticator authenticator;
 
     ManagementApiHandler(
             ApiManagementDependencies dependencies,
             int maxBodyBytes,
             JacksonJsonCodec codec
     ) {
+        this(dependencies, maxBodyBytes, codec, io.github.pandeyayushk.jobstream.config.ApiAuthenticationConfig.disabled());
+    }
+
+    ManagementApiHandler(
+            ApiManagementDependencies dependencies,
+            int maxBodyBytes,
+            JacksonJsonCodec codec,
+            io.github.pandeyayushk.jobstream.config.ApiAuthenticationConfig authenticationConfig
+    ) {
         this.dependencies = Objects.requireNonNull(dependencies, "Management dependencies cannot be null");
         if (maxBodyBytes <= 0) throw new IllegalArgumentException("Maximum body size must be positive");
         this.maxBodyBytes = maxBodyBytes;
         this.codec = Objects.requireNonNull(codec, "JSON codec cannot be null");
+        this.authenticator = new BearerTokenAuthenticator(authenticationConfig);
         this.metricsProvider = new ApiMetricsProvider(
                 dependencies.jobMetrics(), dependencies.queueRegistry(), dependencies.jobQueue(),
                 dependencies.workerRegistry()
@@ -63,6 +74,7 @@ final class ManagementApiHandler implements HttpHandler {
     @Override
     public void handle(HttpExchange exchange) throws IOException {
         try {
+            authorizeRequest(exchange);
             dispatch(exchange);
         } catch (ApiException e) {
             sendError(exchange, e);
@@ -123,6 +135,31 @@ final class ManagementApiHandler implements HttpHandler {
             return;
         }
         throw ApiException.notFound();
+    }
+
+    private void authorizeRequest(HttpExchange exchange) {
+        String path = exchange.getRequestURI().getPath();
+        String expectedMethod = expectedMethod(path);
+        if (expectedMethod == null) throw ApiException.notFound();
+        if (!expectedMethod.equals(exchange.getRequestMethod())) throw ApiException.methodNotAllowed();
+        authenticator.authorize(exchange);
+    }
+
+    private static String expectedMethod(String path) {
+        if (path.equals("/metrics")) return "GET";
+        if (path.equals("/api/v1/jobs")) return "POST";
+        if (path.equals("/api/v1/queues") || path.equals("/api/v1/workers")
+                || path.equals("/api/v1/dlq")) return "GET";
+        if (path.startsWith("/api/v1/jobs/")) {
+            String id = path.substring("/api/v1/jobs/".length());
+            return !id.isEmpty() && !id.contains("/") ? "GET" : null;
+        }
+        if (path.startsWith("/api/v1/dlq/")) {
+            String[] segments = path.substring("/api/v1/dlq/".length()).split("/", -1);
+            return segments.length == 2 && !segments[0].isEmpty() && segments[1].equals("requeue")
+                    ? "POST" : null;
+        }
+        return null;
     }
 
     private void submitJob(HttpExchange exchange) throws IOException {

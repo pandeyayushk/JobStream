@@ -3,6 +3,7 @@ package io.github.pandeyayushk.jobstream.cli.command;
 import io.github.pandeyayushk.jobstream.cli.CliContext;
 import io.github.pandeyayushk.jobstream.cli.JobStreamCli;
 import io.github.pandeyayushk.jobstream.config.ApiConfig;
+import io.github.pandeyayushk.jobstream.config.ApiAuthenticationConfig;
 import io.github.pandeyayushk.jobstream.config.RuntimeConfig;
 import io.github.pandeyayushk.jobstream.config.RuntimeConfigLoader;
 import io.github.pandeyayushk.jobstream.api.JobStreamApiServer;
@@ -22,7 +23,7 @@ import java.util.logging.Logger;
 /** Starts the embedded management HTTP API over the CLI's shared application context. */
 @Command(
         name = "api",
-        description = "Start the JobStream management HTTP API.",
+        description = "Start the JobStream management HTTP API. Optional bearer authentication is configured through JOBSTREAM_API_AUTH_TOKEN or JOBSTREAM_API_AUTH_TOKEN_FILE.",
         mixinStandardHelpOptions = true
 )
 public final class ApiCommand implements Callable<Integer> {
@@ -36,7 +37,7 @@ public final class ApiCommand implements Callable<Integer> {
     @Option(names = "--api-port", description = "API TCP port (environment: JOBSTREAM_API_PORT).")
     private Integer apiPort;
 
-    @Option(names = "--allow-remote", description = "Allow binding to a non-loopback address. No API authentication is provided.")
+    @Option(names = "--allow-remote", description = "Allow non-loopback binding when API bearer authentication is configured.")
     private boolean allowRemote;
 
     private final CountDownLatch stopSignal = new CountDownLatch(1);
@@ -50,10 +51,10 @@ public final class ApiCommand implements Callable<Integer> {
         if (apiPort != null) cliOverrides.put(RuntimeConfigLoader.API_PORT, apiPort.toString());
         RuntimeConfig runtimeConfig = root.runtimeConfig(cliOverrides);
         ApiConfig apiConfig = runtimeConfig.api();
-        validateBinding(apiConfig.bindAddress(), allowRemote);
+        validateBinding(apiConfig.bindAddress(), allowRemote, runtimeConfig.apiAuthentication());
         if (!isLoopback(apiConfig.bindAddress())) {
-            LOGGER.warning("The JobStream API has no built-in authentication. Remote binding requires "
-                    + "a trusted authenticated proxy or equivalent network controls.");
+            LOGGER.warning("Remote API binding is enabled with bearer authentication. TLS must terminate at a "
+                    + "trusted proxy and network access to the listener must remain restricted.");
         }
 
         CliContext context = root.context(runtimeConfig);
@@ -96,12 +97,13 @@ public final class ApiCommand implements Callable<Integer> {
         }
     }
 
-    static void validateBinding(String address, boolean allowRemote) {
-        if (!isLoopback(address) && !allowRemote) {
-            throw new IllegalArgumentException(
-                    "Non-loopback API binding requires --allow-remote; the API has no built-in authentication"
-            );
+    static void validateBinding(String address, boolean allowRemote, ApiAuthenticationConfig authentication) {
+        if (isLoopback(address)) return;
+        if (!authentication.enabled()) {
+            throw new IllegalArgumentException("Non-loopback API binding requires a configured API bearer token");
         }
+        if (!allowRemote) throw new IllegalArgumentException(
+                "Non-loopback API binding requires --allow-remote");
     }
 
     static boolean isLoopback(String address) {

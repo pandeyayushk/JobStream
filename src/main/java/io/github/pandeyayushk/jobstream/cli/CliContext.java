@@ -140,7 +140,8 @@ public final class CliContext implements AutoCloseable {
                     deadLetterQueue, jobMetrics
             );
             server = new JobStreamApiServer(
-                    apiConfig, new RedisReadinessCheck(redisConfig), JacksonJsonCodec.shared(), dependencies
+                    apiConfig, new RedisReadinessCheck(redisConfig), JacksonJsonCodec.shared(), dependencies,
+                    runtimeConfig.apiAuthentication()
             );
             server.start();
             apiServer = server;

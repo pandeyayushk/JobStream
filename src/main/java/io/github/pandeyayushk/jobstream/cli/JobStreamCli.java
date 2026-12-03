@@ -62,18 +62,25 @@ public final class JobStreamCli implements Callable<Integer> {
     private String programmaticRedisPassword;
 
     private CliContext context;
+    private final Map<String, String> environment;
 
     public JobStreamCli() {
+        this(System.getenv());
+    }
+
+    /** Environment-injected constructor for embedders and configuration-boundary tests. */
+    public JobStreamCli(Map<String, String> environment) {
+        this.environment = Map.copyOf(environment);
     }
 
     JobStreamCli(String host, int port) {
+        this();
         this.host = host;
         this.port = port;
     }
 
     JobStreamCli(String host, int port, String redisPassword) {
-        this.host = host;
-        this.port = port;
+        this(host, port);
         this.programmaticRedisPassword = redisPassword;
     }
 
@@ -130,13 +137,13 @@ public final class JobStreamCli implements Callable<Integer> {
         }
         if (schedulerBatchSize != null) cli.put(RuntimeConfigLoader.SCHEDULER_BATCH_SIZE, schedulerBatchSize.toString());
         cli.putAll(commandOverrides);
-        RuntimeConfig loaded = RuntimeConfigLoader.load(cli, System.getenv());
+        RuntimeConfig loaded = RuntimeConfigLoader.load(cli, environment);
         if (programmaticRedisPassword == null) return loaded;
         var prior = loaded.redis();
         var redis = new io.github.pandeyayushk.jobstream.config.RedisConfig(
                 prior.host(), prior.port(), programmaticRedisPassword,
                 prior.connectTimeout(), prior.commandTimeout());
-        return new RuntimeConfig(redis, loaded.api(), loaded.worker(), loaded.scheduler());
+        return new RuntimeConfig(redis, loaded.api(), loaded.apiAuthentication(), loaded.worker(), loaded.scheduler());
     }
 
     public static CommandLine createCommandLine(JobStreamCli cli) {

@@ -19,11 +19,13 @@ Provides a command-based operator interface over the existing JobStream domain a
 
 The Picocli root command supports `--help`, `--version`, `--host`, and `--port`. Redis defaults are `localhost:6379`. Help/version work without Redis. Connection failures are translated to user-facing messages with underlying Jedis detail when available, or a generic Redis connection message when no useful detail exists. Parameter errors are handled separately and return a non-zero invalid-input exit code.
 
+The `api` subcommand configures listener binding with `--bind-address`, `--api-port`, and `--allow-remote`. API bearer credentials are environment-only: configure exactly one of `JOBSTREAM_API_AUTH_TOKEN` or `JOBSTREAM_API_AUTH_TOKEN_FILE`. The token is never accepted as a CLI argument or URL value. Loopback without a token preserves local-development compatibility; non-loopback binding requires both a configured token and `--allow-remote`.
+
 A shared lazy `CliContext` constructs Redis-related infrastructure on demand and centrally closes the Redis client. The CLI is an interface layer; domain, queue, repository, worker registry, and DLQ abstractions remain responsible for their existing operations.
 
 ## Constraints and Non-Goals
 
-- No password, database, or environment-variable Redis configuration is implemented.
+- Redis passwords may be supplied through `JOBSTREAM_REDIS_PASSWORD` or `JOBSTREAM_REDIS_PASSWORD_FILE`; no password or database command-line option is provided.
 - The CLI is command-based; it does not provide an interactive shell or REPL.
 - Worker functionality is limited to listing; there are no worker management commands.
 - DLQ purge is operator-confirmed when the queue contains entries.

@@ -10,7 +10,7 @@ The project is being built incrementally, phase by phase, with thorough document
 
 ## Current Status
 
-**Phase 9 — Observability & HTTP API (Complete)**
+**Phase 10 — Deployment & Production Hardening (Steps 0–7 complete; in progress)**
 
 - Java 21 and Maven project: `io.github.pandeyayushk:jobstream:1.0-SNAPSHOT`
 - Domain model: `JobId`, `JobStatus`, `Payload`, and `Job`
@@ -31,20 +31,21 @@ The project is being built incrementally, phase by phase, with thorough document
 - Picocli CLI for job submission/status, queue inspection, worker listing, and DLQ operations
 - Runnable HTTP API via `jobstream api`, with health, job management, queue, worker, and DLQ endpoints
 - JSON `/metrics` endpoint with process-local counters and Redis-backed queue-depth and active-worker gauges
+- Phase 10 runtime configuration, independently runnable scheduler and Worker processes, fenced claims, and bounded shutdown
+- CLI priority and delayed submission through atomic persistence and the durable scheduler
+- Optional bearer authentication for API management/readiness routes, with loopback compatibility when no token is configured
 
-Phase 9 is implemented and complete. Its counters are process-local and do not aggregate across separate API and Worker processes. The API runs on loopback by default and has no built-in authentication.
+Phase 9 is complete. Its counters are process-local and do not aggregate across separate API and Worker processes. The API runs on loopback by default; when a token is configured, management and readiness routes require bearer authentication while liveness remains open. Loopback without a token remains available for local development.
 
 The following integrations and capabilities remain deferred:
 
-- Production Worker runtime.
-- Production scheduler-poller bootstrap.
 - Worker retry integration with `RedisJobScheduler`.
-- CLI priority and delayed-submission flags.
 - Docker deployment and orchestration.
-- Built-in API authentication.
+- TLS termination inside JobStream, API rate limiting, and trusted-proxy identity handling.
 - Cluster-wide metrics and Prometheus exposition.
+- Application-specific job executors and workload integrations.
 
-Phase 10 deployment and production hardening is planned; the project is not presented as production-ready.
+Container deployment and final release hardening remain planned. The project is not presented as production-ready.
 
 ## Technology Stack
 
@@ -90,7 +91,7 @@ java -jar target/jobstream-1.0-SNAPSHOT.jar api --help
 java -jar target/jobstream-1.0-SNAPSHOT.jar api
 ```
 
-The API listens on `127.0.0.1:8080` by default and requires Redis. Configure the Redis password through `JOBSTREAM_REDIS_PASSWORD`; do not pass it as a command-line argument. Non-loopback binding requires `--allow-remote` and an authenticated proxy or equivalent network controls.
+The API listens on `127.0.0.1:8080` by default and requires Redis. Configure the Redis password through `JOBSTREAM_REDIS_PASSWORD`; do not pass it as a command-line argument. Configure optional API bearer authentication with exactly one of `JOBSTREAM_API_AUTH_TOKEN` or `JOBSTREAM_API_AUTH_TOKEN_FILE`; never pass tokens in CLI arguments or URLs. Non-loopback binding requires a configured token, `--allow-remote`, and trusted proxy/network controls.
 
 ### Interactive CLI (Windows)
 
@@ -118,7 +119,7 @@ $env:JOBSTREAM_REDIS_PASSWORD = "your-secret"
 java -jar target/jobstream-1.0-SNAPSHOT.jar --host redis.internal --port 6379 api --bind-address 127.0.0.1 --api-port 8080
 ```
 
-Use `api --help` to see API options. Non-loopback binding requires the explicit `--allow-remote` option and prints a warning. The API has no built-in authentication; remote deployments require a trusted authenticated proxy or equivalent network controls. API counters are process-local. A separate worker process would maintain independent counters; no production Worker runtime is currently composed by this application.
+Use `api --help` to see API options. Non-loopback binding requires both a configured bearer token and the explicit `--allow-remote` option, and prints a warning. TLS must terminate at a trusted proxy and network access must be restricted; bearer authentication alone is not a public-exposure boundary. API counters are process-local. A separate Worker process maintains independent counters that the API does not aggregate.
 
 At API startup, the application scans legacy active-queue List keys and priority-queue Sorted Set keys to backfill `jobstream:queues` before accepting requests. New active queue insertions register names atomically. The scheduler poller and a production Worker runtime are not started by this command.
 
@@ -142,7 +143,7 @@ JobStream uses a structured documentation system to guide development:
 - [Phase 7 CLI](docs/versions/v7-cli/README.md) - Implemented Picocli operational commands
 - [Phase 8 Scheduling & Priority](docs/versions/v8-scheduling-and-priority/README.md) - Implemented priority queue and durable scheduler infrastructure, with integrations still deferred
 - [Phase 9 Observability & HTTP API](docs/versions/v9-observability-and-http-api/README.md) - Complete; runnable management API and metrics
-- [Phase 10 Deployment & Production Hardening](docs/versions/v10-deployment-and-hardening/README.md) - Planned
+- [Phase 10 Deployment & Production Hardening](docs/versions/v10-deployment-and-hardening/README.md) - Steps 0–7 complete; container deployment and final hardening planned
 - [ADR Index](docs/decisions/README.md) - Architecture decision records
 
 ## Development Roadmap
