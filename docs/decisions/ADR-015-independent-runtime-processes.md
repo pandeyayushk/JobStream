@@ -10,11 +10,11 @@ Phase 9 provides a runnable API process. Worker and scheduler domain services ex
 
 ## Decision
 
-Run three separately managed Picocli commands: `jobstream api`, `jobstream worker`, and `jobstream scheduler`. All coordinate through Redis. Do not require a combined `all` mode. Each process has one composition root that validates its configuration, owns one application Redis client, injects collaborators, and closes resources exactly once in reverse startup order. Redis readiness for API may keep its isolated short-lived client while using the same credentials.
+Run separately managed Picocli commands: `jobstream api`, `jobstream worker run`, and `jobstream scheduler`. Preserve the existing `jobstream worker list` inspection command; `run` is a sibling subcommand and does not replace inspection. All runtimes coordinate through Redis. Do not require a combined `all` mode. Each process has one composition root that validates its configuration, owns one application Redis client, injects collaborators, and closes resources exactly once in reverse startup order. Redis readiness for API may keep its isolated short-lived client while using the same credentials.
 
 Keep the existing executable JAR manifest pointing to `JobStreamCli`; extend its subcommand tree. API, Worker, and scheduler counters remain process-local and are never represented as cluster-wide values.
 
-Startup fails cleanly when Redis setup, legacy queue backfill, executor setup, or runtime validation fails. Shutdown stops new work first, applies a bounded component-specific drain, then closes Redis. A component does not own or shut down another process's lifecycle.
+Startup fails cleanly when Redis setup, legacy queue backfill, executor setup, or runtime validation fails. Worker shutdown computes one global deadline at signal handling, stops new claims, drains all in-flight work until that deadline, then requests cooperative interruption of remaining work. It does not restart a fresh timeout for each executor or pool. Arbitrary executor code cannot be forcibly terminated; unfinished claims are left to expire and be recovered by the scheduler. Keep Redis open while any already-started outcome/claim-settlement Redis operation is in progress, and fence off new settlement attempts for abandoned work after the deadline. A component does not own or shut down another process's lifecycle.
 
 ## Alternatives considered
 

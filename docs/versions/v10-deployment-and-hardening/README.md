@@ -14,7 +14,7 @@ Out of scope for this phase: a mandatory combined `all` process, Kubernetes/Helm
 
 | Area | Implemented capability | Production gap |
 |---|---|---|
-| Packaging and CLI | Maven Shade produces an executable JAR whose entry point is `JobStreamCli`; Picocli has `api`, `job`, `queue`, `worker list`, and `dlq` commands. | No `worker` or `scheduler` runtime command. `Main` remains a placeholder and is not the JAR manifest entry point. |
+| Packaging and CLI | Maven Shade produces an executable JAR whose entry point is `JobStreamCli`; Picocli has `api`, `job`, `queue`, `worker list`, and `dlq` commands. | No `worker run` or `scheduler` runtime command. `Main` remains a placeholder and is not the JAR manifest entry point. |
 | Configuration | `RedisConfig` has host, port, and optional password. `JobStreamCli` reads `JOBSTREAM_REDIS_PASSWORD`; API has immutable `ApiConfig` with loopback/8080 defaults. | No shared runtime config model or environment loader for worker/scheduler/API authentication. Root Redis host/port are CLI options. |
 | Redis ownership | `CliContext` lazily creates one application `RedisClient`, shares it among API services, and closes it. Readiness deliberately creates and closes an isolated client with the same credentials. | No reusable composition boundary for worker or scheduler processes. |
 | API | `jobstream api` runs queue backfill before the listener and starts the bounded JDK HTTP server. Liveness is process-only; readiness PINGs Redis. | API has no built-in authentication; it currently allows remote binding only with explicit `--allow-remote` and warns. |
@@ -24,7 +24,7 @@ Out of scope for this phase: a mandatory combined `all` process, Kubernetes/Helm
 | Retry and DLQ | Retry policy/backoff, process-local retry timer, atomic DLQ move/requeue, and retry metadata exist. | Current retry path saves FAILED, then RETRYING, then separately schedules an in-memory timer. Neither the timer nor these multi-operation windows are restart-safe. |
 | Metrics | Five process-local counters and Redis-backed API gauges. | Counters are process-local; API cannot aggregate Worker process counters. |
 
-The executable manifest points to `io.github.pandeyayushk.jobstream.cli.JobStreamCli`. Do not replace it with a new mode dispatcher as part of this design. Extend the existing Picocli command tree with separate runtime subcommands when their implementations are ready.
+The executable manifest points to `io.github.pandeyayushk.jobstream.cli.JobStreamCli`. Do not replace it with a new mode dispatcher as part of this design. Preserve the existing `jobstream worker list` inspection command and add the runtime as `jobstream worker run`; add `jobstream scheduler` as a separate command. The Worker `run` command must not replace or change the existing inspection behavior.
 
 ## 3. Target process architecture
 
@@ -40,11 +40,11 @@ flowchart LR
   Client[Job producers] -->|HTTP API or CLI| API
 ```
 
-Commands are separate lifetimes: `jobstream api`, `jobstream worker`, `jobstream scheduler`. No `all` command is required or planned. A deployment may scale API replicas, Worker processes, and scheduler processes independently. The API is not responsible for executing Jobs, and scheduler polling does not execute them.
+Commands are separate lifetimes: `jobstream api`, `jobstream worker run`, and `jobstream scheduler`. The existing `jobstream worker list` remains an inspection command. No `all` command is required or planned. A deployment may scale API replicas, Worker processes, and scheduler processes independently. The API is not responsible for executing Jobs, and scheduler polling does not execute them.
 
 ### Composition and ownership
 
-Each process gets one immutable runtime configuration and one explicit composition root. That root constructs one application Redis client, serializer/codec and the process's services; it owns and closes the client exactly once. Redis collaborators borrow the injected client and do not close it. The API readiness probe may keep its existing isolated short-lived client, configured from the same `RedisConfig`, because probe failure must not poison or close the application's connection.
+Each process gets one immutable runtime configuration and one explicit composition root. That root constructs one application Redis client, serializer/codec and the process's services; it owns and closes the client exactly once. Redis collaborators borrow the injected client and do not close it. The API readiness probe may keep its existing isolated short-lived client, configured from the same `RedisConfig`, because probe failure must not poison or close the application's connection. The Worker runtime is `jobstream worker run`, while `jobstream worker list` continues to inspect registered Workers without starting or stopping them.
 
 Composition startup is ordered: parse and validate config; create Redis client; perform a bounded Redis PING; construct repositories/queue/scheduler/registry and process-local metrics; perform API legacy queue backfill when in API mode; then start the server or runtime loop. Any failed stage closes already-created resources in reverse order and exits nonzero. Shutdown stops accepting new work/acquisition, drains according to bounded policy, closes component executors, then closes Redis. Do not log passwords, Redis URLs containing credentials, payloads, or raw internal exceptions.
 
@@ -60,7 +60,22 @@ The scheduler command composes one `RedisJobScheduler`/`RedisSchedulerPoller` ov
 
 Use a single-threaded loop per scheduler process. A poll failure is logged as a sanitized operation/error category, increments an error log/health signal, and is retried after the normal interval with bounded exponential delay and jitter; do not spin or exit on transient Redis errors. Configuration/programming errors should fail startup rather than be retried forever. Shutdown stops scheduling new polls, waits for the current bounded poll call to return, and closes the owned Redis client. Bound the Redis command/connect timeout so shutdown does not wait indefinitely on a network call.
 
-Restart recovery needs no new scheduler data structure: the delayed ZSET, targets Hash, authoritative Job, and persistent rotating cursor already survive process restarts in Redis. Multiple scheduler processes may be permitted: candidate selection advances the shared cursor atomically, and the per-Job release Lua script revalidates due time and state before changing indexes. One Job is released at most once. This protects release duplication; it does not make an entire batch atomic. Operations should support a deployment setting of one scheduler replica initially, while documenting that concurrent pollers are safe for duplicate release but need load testing for Redis contention and fairness.
+Restart recovery needs no new delayed-scheduling data structure: the delayed ZSET, targets Hash, authoritative Job, and persistent rotating cursor already survive process restarts in Redis. The scheduler runtime also owns expired Worker claim recovery, using a bounded claim batch alongside due-job polling. For each expired candidate, one Redis script validates that the claim still exists, remains expired, and still matches the Job's current claim token before invalidating that token and restoring the Job to its source queue. Use Redis server `TIME` inside claim/renew/recovery scripts where practical so lease comparisons use one clock authority; do not compare client wall clocks from different hosts. Multiple schedulers may advance the shared due-job cursor and claim-recovery cursor atomically, while per-Job scripts revalidate candidates and fencing prevents stale release/recovery. A Job can be recovered only once per claim token. These operations are atomic per Job, not across a whole batch. One scheduler replica is the initial operational default; concurrent pollers are designed to avoid duplicate release/recovery but still require contention/fairness load tests. If all scheduler instances are unavailable, expired claims remain recorded and unrecovered; Workers must not independently reclaim them. Recovery resumes when a scheduler returns, so affected work waits, but ownership remains unambiguous.
+
+Claim recovery must be bounded independently from delayed-job release, with a configured maximum number of expired-claim candidates examined per poll cycle. Malformed or inconsistent claim/Job pairs are deferred for repair rather than blindly requeued. Candidate selection must rotate so one persistent malformed claim cannot starve later expired claims.
+
+### Legacy upgrade and reconciliation
+
+The current destructive dequeue format cannot be safely mixed with claim-aware Workers. Stop all old Worker processes before enabling the new claim protocol or running reconciliation. Confirm old Workers have exited and their heartbeat registrations have expired or been removed. Keep API and scheduler processes stopped only if the reconciliation procedure requires exclusive writes; never run old and new Worker dequeue protocols concurrently.
+
+Before new Workers start, perform an audited, bounded reconciliation of authoritative Jobs, existing priority queues, and any new claim records:
+
+- **`PROCESSING` without a claim record:** do not automatically retry. The Job may have external work in progress or completed outside Redis. Mark it as ambiguous for operator review; require a documented operator decision to return it to a queue or move it to DLQ.
+- **`QUEUED` without queue membership:** recover only when persisted scheduling/claim/queue metadata unambiguously names its destination. Reinsert idempotently using the atomic queue helper. If the destination cannot be established, do not guess.
+- **Job without persisted queue identity:** the existing Job schema does not carry a queue name. Resolve identity from a queue membership reference, existing scheduler target, or a verified claim record. If no authoritative reference exists, leave the Job unchanged and require operator intervention.
+- **Multiple, contradictory, malformed, or stale references:** preserve the Job and evidence, report the JobId and reference categories without payload/secrets, and require explicit repair. Never mark reconciliation complete while unresolved candidates are hidden.
+
+The reconciliation tool/runbook must be idempotent, use cursor/batch processing, avoid `KEYS`/`FLUSHDB`, report counts and unresolved IDs safely, and produce a dry-run plan before mutation. Do not claim it can recover a missing queue destination or infer whether arbitrary external side effects occurred.
 
 ## 5. Durable retry: required atomic boundary
 
@@ -78,7 +93,7 @@ Crashes can leave PROCESSING before failure persistence; FAILED before retry dec
 
 Do not implement durable retry as two calls (`repository.save(RETRYING)` then `scheduler.schedule`). Add a Redis-native atomic failure disposition operation after Worker has a valid claim. Java evaluates retry policy and computes a bounded due Instant; a Lua operation then compares the authoritative current revision and claim/fencing token and performs exactly one disposition:
 
-* **Retry allowed:** persist retry count, last failure diagnostics, `RETRYING`, `scheduledAt`, and next revision; update status indexes; insert/update JobId in `jobstream:schedule:delayed` and destination in `jobstream:schedule:targets`.
+* **Retry allowed:** persist retry count, last failure diagnostics, `RETRYING`, `scheduledAt`, and next revision; update status indexes; insert/update JobId in `jobstream:schedule:delayed` and the destination derived from the token-verified claim record in `jobstream:schedule:targets`. Read priority from the authoritative Job record when the script builds any ready-queue entry; do not add queue name to Job.
 * **Retry exhausted/non-retryable:** persist final failure diagnostics and `DEAD`, increment revision, update status indexes, and push the JobId to `jobstream:queue:dead-letter`.
 
 All involved Redis key types and current claim/state/revision must be validated before the first mutation. This is a new atomic operation because current `RedisJobScheduler.schedule` only atomically updates a pre-existing PENDING/RETRYING Job and its scheduler indexes; current DLQ move expects a separately persisted FAILED snapshot. Keep JobId-only indexes and current priority queue representation. Preserve the original Job priority and destination queue. An atomic single-attempt disposition avoids duplicate retry registration and the FAILED/RETRYING/DLQ multi-write gaps after policy evaluation.
@@ -93,7 +108,7 @@ Recovery can cause a Job to execute again if a previous executor performed an ex
 
 ## 6. Worker runtime and lifecycle
 
-Add a separate `jobstream worker` command, but only after claim/recovery semantics are specified and implemented. A process starts one or more Worker instances with:
+Add the runtime command `jobstream worker run` under the existing `worker` Picocli command. Preserve `jobstream worker list` unchanged. Implement the runtime only after claim/recovery semantics are specified and implemented. A process starts one or more Worker instances with:
 
 - Explicit queue selection (one named queue per Worker instance initially; multiple queue names require a documented fair polling algorithm).
 - Validated concurrency, bounded to a configured maximum to avoid unbounded threads or Redis operations.
@@ -101,7 +116,7 @@ Add a separate `jobstream worker` command, but only after claim/recovery semanti
 - Existing worker registration and TTL heartbeat, extended only as needed to identify attempt leases and process health.
 - An explicit `ExecutorRegistry` composition. Because no application job types/executor implementations are currently bundled, startup must fail clearly when no configured executors exist; do not pretend a generic handler can execute arbitrary Payloads.
 
-Shutdown sequence: stop new claims; allow current claimed jobs to finish until a configurable shutdown deadline; persist successful results only with the active fencing token; at deadline request interruption/cancel cooperative work, then exit within the container grace period. Java cannot safely kill arbitrary user code. If work outlives the deadline or the process is killed, the lease eventually expires and the Job may be attempted again. Keep ownership of Redis until claim settlement/lease release attempts finish; then close it. Add signal-driven shutdown through a JVM shutdown hook, with container `stop_grace_period` greater than application shutdown timeout plus cleanup margin.
+Shutdown uses one global deadline computed once when shutdown begins, not a fresh timeout for each task or executor. First stop new claims. Let all in-flight claimed work drain until that deadline while keeping Redis open for outcome settlement and lease release/renewal attempts. When the deadline expires, request cooperative interruption from remaining executor work. Never claim arbitrary executor code can be forcibly terminated; code that ignores interruption can outlive the deadline. Do not falsely release its claim: let the lease expire and let scheduler recovery requeue it after fencing invalidates the old token. Close Redis only after settlement attempts have stopped or the global deadline and bounded cleanup policy have completed. The container stop grace must exceed the Worker global drain deadline plus a small cleanup margin; an OS kill can still bypass hooks.
 
 Multiple Worker processes consume the same queues through atomic Redis claims. Concurrency is per process. The worker registry heartbeat indicates registration liveness only; it is not proof that a job handler is healthy or making progress.
 
@@ -139,8 +154,8 @@ Docker Compose should define:
 
 - `redis`: pinned Redis image, private bridge network, persistent named volume, authenticated access/ACL, health check using Redis PING, no public host port by default.
 - `api`: JobStream image, `jobstream api`, loopback or proxy-facing bind according to deployment, depends on Redis readiness for startup, HTTP liveness/readiness checks, non-root user, restart-on-failure.
-- `scheduler`: same image, `jobstream scheduler`, no published port, private Redis network, restart-on-failure, bounded shutdown grace. One replica initially; multiple are supported by current atomic release but need operational load validation.
-- `worker`: same image, `jobstream worker`, no published port, one or more replicas, explicit queue/concurrency/executor config, private Redis network, restart-on-failure and a stop grace period longer than Worker drain timeout.
+- `scheduler`: same image, `jobstream scheduler`, no published port, private Redis network, restart-on-failure, bounded shutdown grace. One replica initially; multiple are supported by atomic release/recovery but need operational load validation.
+- `worker`: same image, `jobstream worker run`, no published port, one or more replicas, explicit queue/concurrency/executor config, private Redis network, restart-on-failure and a stop grace period longer than the single global Worker shutdown deadline plus cleanup margin. Keep `jobstream worker list` available as an inspection command.
 
 Build with a multi-stage Java 21 build/runtime image and consume the existing shaded executable JAR; do not add a second packaging system or change the JAR entry point without evidence. Pin image tags (and optionally digests), run as a non-root UID, avoid copying `.git`, secrets, local config, and `target` into the context, and document image update/rollback. `depends_on` readiness helps initial startup only; each process must handle Redis reconnect/failure at runtime.
 
@@ -188,7 +203,7 @@ flowchart TD
 | 0 | Architecture and requirements (this document) | Review design, proposed ADRs and risks; no code. |
 | 1 | Runtime configuration and composition | Immutable validated config, secret-safe env/file loading, per-process ownership, partial-init cleanup; existing CLI/API tests remain green. |
 | 2 | Scheduler process runtime | New scheduler command; bounded poll loop, retry/backoff on dependency failures, shutdown and restart tests; no new scheduler data structures. |
-| 3 | Worker claim, lease, and recovery | Atomic claim/state/index protocol, unique fencing tokens, bounded lease renew/recovery, concurrency/crash tests, explicit at-least-once contract. This is a prerequisite for production Worker runtime. |
+| 3 | Worker claim, lease, and recovery | Atomic claim/state/index protocol, unique fencing tokens bound to source queue identity, bounded lease renewal, and bounded expired-claim recovery owned by the scheduler runtime; reconciliation stops old Workers first and reports ambiguous records for operator repair. Includes concurrency/crash tests and the at-least-once contract. This is a prerequisite for production Worker runtime. |
 | 4 | Durable retry and terminal failure | One Redis atomic disposition for retry+schedule or DEAD+DLQ, revision/claim checks, retry policy/max-attempt tests and deterministic crash-boundary tests. |
 | 5 | Worker process runtime | New worker command, executor composition, selected queue/concurrency, heartbeat, signal shutdown, drain timeout, multi-process and lease-expiry tests. |
 | 6 | CLI priority and delayed submission | Priority uses existing atomic submission path; delayed new-job creation uses an atomic create-and-schedule operation, not save-then-schedule; validate flags and preserve current commands. |
@@ -196,7 +211,7 @@ flowchart TD
 | 8 | Docker and Compose | Non-root multi-stage image, private Redis network/volume, API/Worker/scheduler services, health semantics, secrets, stop grace, smoke test. |
 | 9 | Final integration | Failure injection, clean Java 21 build/tests, packaged CLI/API/runtime smoke tests, dependency/security review, docs and recovery procedures. |
 
-Step 3 is intentionally ahead of Step 5, even though the initial proposal put Worker runtime first: the current destructive queue pop and unleased PROCESSING state make a production runtime unsafe to advertise. Step 4 depends on both scheduler runtime and claim fencing. Step 6's delayed submission depends on durable retry scheduling semantics but also needs an atomic first-persist path, because `RedisJobScheduler.schedule` currently requires an already persisted Job. Authentication must precede the Compose milestone that allows proxy-facing remote access.
+Step 2 establishes the scheduler loop for due Jobs; Step 3 extends that scheduler runtime with bounded expired-claim recovery once claim records exist. Step 3 is intentionally ahead of Step 5, even though the initial proposal put Worker runtime first: the current destructive queue pop and unleased PROCESSING state make a production runtime unsafe to advertise. Step 4 depends on both scheduler runtime and claim fencing. Step 6's delayed submission depends on durable retry scheduling semantics but also needs an atomic first-persist path, because `RedisJobScheduler.schedule` currently requires an already persisted Job. Authentication must precede the Compose milestone that allows proxy-facing remote access.
 
 ## 12. Proposed ADRs
 
