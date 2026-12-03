@@ -22,6 +22,10 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
 
@@ -50,6 +54,10 @@ public class Worker {
     private ScheduledExecutorService retryExecutor;
 
     private Semaphore processingPermits;
+
+    private final ConcurrentMap<JobId, ClaimExecution> activeClaims = new ConcurrentHashMap<>();
+    private final Object settlementMonitor = new Object();
+    private int activeSettlements;
 
     private Instant startedAt;
 
@@ -97,8 +105,11 @@ public class Worker {
             JobClaimStore claimStore
     ) {
         this(workerId, queue, jobRepository, workerRegistry, executorRegistry, retryPolicy, deadLetterQueue,
-                config, metrics, claimStore, Executors::newSingleThreadScheduledExecutor,
-                Executors::newScheduledThreadPool);
+                config, metrics, claimStore,
+                () -> Executors.newSingleThreadScheduledExecutor(
+                        daemonThreadFactory("jobstream-worker-" + workerId + "-heartbeat")),
+                threads -> Executors.newScheduledThreadPool(threads,
+                        daemonThreadFactory("jobstream-worker-" + workerId + "-lease-renewal")));
     }
 
     Worker(
@@ -186,13 +197,11 @@ public class Worker {
         try {
             workerRegistry.register(startingInfo);
 
-            processingExecutor =
-                    Executors.newFixedThreadPool(
-                            config.concurrency()
-                    );
+            processingExecutor = Executors.newFixedThreadPool(config.concurrency(),
+                    daemonThreadFactory("jobstream-worker-" + workerId + "-process"));
 
-            acquisitionExecutor =
-                    Executors.newSingleThreadExecutor();
+            acquisitionExecutor = Executors.newSingleThreadExecutor(
+                    daemonThreadFactory("jobstream-worker-" + workerId + "-acquire"));
 
             heartbeatExecutor = Objects.requireNonNull(heartbeatExecutorFactory.get());
 
@@ -203,10 +212,8 @@ public class Worker {
                         claimRenewalExecutorFactory.apply(config.concurrency()));
             }
 
-            retryExecutor =
-                    Executors.newScheduledThreadPool(
-                            Math.max(1, config.concurrency())
-                    );
+            retryExecutor = Executors.newScheduledThreadPool(Math.max(1, config.concurrency()),
+                    daemonThreadFactory("jobstream-worker-" + workerId + "-retry"));
 
             processingPermits =
                     new Semaphore(config.concurrency());
@@ -253,84 +260,131 @@ public class Worker {
         }
 
         status = WorkerStatus.STOPPING;
+        long deadline = deadlineAfter(config.shutdownTimeout());
+        AtomicBoolean interrupted = new AtomicBoolean();
 
-        /*
-         * First stop acquisition.
-         *
-         * The acquisition thread must finish before the processing
-         * executor is shut down. Otherwise it could dequeue a job
-         * and then fail to submit it for processing.
-         */
+        // The status change prevents another claim; graceful executor shutdown lets any Redis
+        // claim operation already in flight finish without interruption.
         if (acquisitionExecutor != null) {
-            acquisitionExecutor.shutdownNow();
-
-            try {
-                if (!acquisitionExecutor.awaitTermination(
-                        config.shutdownTimeout().toMillis(),
-                        TimeUnit.MILLISECONDS
-                )) {
-                    acquisitionExecutor.shutdownNow();
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                acquisitionExecutor.shutdownNow();
-            }
+            acquisitionExecutor.shutdown();
+            awaitUntil(acquisitionExecutor, deadline, interrupted);
         }
 
-        /*
-         * Acquisition has stopped, so now allow already-running jobs
-         * to finish.
-         */
+        // All work already submitted is allowed to settle against Redis until the same deadline.
         if (processingExecutor != null) {
             processingExecutor.shutdown();
-
-            try {
-                if (!processingExecutor.awaitTermination(
-                        config.shutdownTimeout().toMillis(),
-                        TimeUnit.MILLISECONDS
-                )) {
-                    processingExecutor.shutdownNow();
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                processingExecutor.shutdownNow();
-            }
+            awaitUntil(processingExecutor, deadline, interrupted);
         }
 
-        /*
-         * Retry scheduling is independent from processing.
-         *
-         * Give already-scheduled retry tasks an opportunity to finish
-         * within the normal shutdown window. If they cannot finish,
-         * cancel them rather than keeping the worker alive indefinitely.
-         */
+        boolean drained = processingExecutor == null || processingExecutor.isTerminated();
+        if (!drained || interrupted.get()) {
+            abandonActiveClaims();
+            if (claimStore == null && processingExecutor != null) processingExecutor.shutdownNow();
+        }
+
+        // Retry timers belong to the legacy non-claim path. Cancel pending timers on stop.
         if (retryExecutor != null) {
-            retryExecutor.shutdown();
-
-            try {
-                if (!retryExecutor.awaitTermination(
-                        config.shutdownTimeout().toMillis(),
-                        TimeUnit.MILLISECONDS
-                )) {
-                    retryExecutor.shutdownNow();
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                retryExecutor.shutdownNow();
-            }
+            retryExecutor.shutdownNow();
         }
 
-        stopScheduledExecutor(heartbeatExecutor);
-        stopScheduledExecutor(claimRenewalExecutor);
+        // shutdown() cancels future periodic invocations but does not interrupt a Redis command
+        // that is currently running. Composition waits for these Redis users before closing.
+        shutdownScheduledExecutor(heartbeatExecutor);
+        shutdownScheduledExecutor(claimRenewalExecutor);
+        awaitUntil(heartbeatExecutor, deadline, interrupted);
+        awaitUntil(claimRenewalExecutor, deadline, interrupted);
 
-        try {
-            workerRegistry.deregister(workerId);
-        } catch (WorkerException e) {
-            status = WorkerStatus.STOPPED;
-            throw e;
+        if (!interrupted.get() && remainingNanos(deadline) > 0
+                && (acquisitionExecutor == null || acquisitionExecutor.isTerminated())
+                && activeSettlementCount() == 0) {
+            try {
+                workerRegistry.deregister(workerId);
+            } catch (WorkerException e) {
+                status = WorkerStatus.STOPPED;
+                throw e;
+            }
         }
 
         status = WorkerStatus.STOPPED;
+        if (interrupted.get()) Thread.currentThread().interrupt();
+    }
+
+    private void abandonActiveClaims() {
+        for (ClaimExecution execution : activeClaims.values()) execution.abandon();
+    }
+
+    private static void shutdownScheduledExecutor(ScheduledExecutorService executor) {
+        if (executor != null) executor.shutdown();
+    }
+
+    private static long deadlineAfter(Duration timeout) {
+        long nanos = timeout.toNanos();
+        long now = System.nanoTime();
+        try { return Math.addExact(now, nanos); }
+        catch (ArithmeticException overflow) { return Long.MAX_VALUE; }
+    }
+
+    private static long remainingNanos(long deadline) {
+        return Math.max(0, deadline - System.nanoTime());
+    }
+
+    private static void awaitUntil(ExecutorService executor, long deadline, AtomicBoolean interrupted) {
+        if (executor == null || executor.isTerminated() || interrupted.get()) return;
+        try {
+            executor.awaitTermination(remainingNanos(deadline), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            interrupted.set(true);
+        }
+    }
+
+    private int activeSettlementCount() {
+        synchronized (settlementMonitor) { return activeSettlements; }
+    }
+
+    int activeClaimCountForTesting() {
+        return activeClaims.size();
+    }
+
+    /** True when no executor can still use the borrowed Redis client. */
+    public boolean redisUsersTerminated() {
+        return isTerminated(acquisitionExecutor) && isTerminated(heartbeatExecutor)
+                && isTerminated(claimRenewalExecutor) && activeSettlementCount() == 0;
+    }
+
+    /** Wait for bounded Redis commands and their owning executors before the composition closes Redis. */
+    public void awaitRedisUsersTerminated() {
+        awaitTerminationUnbounded(acquisitionExecutor);
+        awaitTerminationUnbounded(heartbeatExecutor);
+        awaitTerminationUnbounded(claimRenewalExecutor);
+        synchronized (settlementMonitor) {
+            while (activeSettlements > 0) {
+                try { settlementMonitor.wait(); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); return; }
+            }
+        }
+    }
+
+    private static boolean isTerminated(ExecutorService executor) {
+        return executor == null || executor.isTerminated();
+    }
+
+    private static void awaitTerminationUnbounded(ExecutorService executor) {
+        if (executor == null) return;
+        boolean interrupted = false;
+        while (!executor.isTerminated()) {
+            try { executor.awaitTermination(1, TimeUnit.DAYS); }
+            catch (InterruptedException e) { interrupted = true; }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
+
+    private static ThreadFactory daemonThreadFactory(String prefix) {
+        java.util.concurrent.atomic.AtomicInteger sequence = new java.util.concurrent.atomic.AtomicInteger();
+        return task -> {
+            Thread thread = new Thread(task, prefix + "-" + sequence.incrementAndGet());
+            thread.setDaemon(true);
+            return thread;
+        };
     }
 
     private void acquisitionLoop() {
@@ -361,10 +415,14 @@ public class Worker {
                         processingPermits.release();
                         break;
                     }
+                    ClaimExecution execution = new ClaimExecution();
+                    activeClaims.put(claim.get().job().id(), execution);
                     try {
-                        processingExecutor.submit(() -> processClaim(claim.get()));
+                        processingExecutor.submit(() -> processClaim(claim.get(), execution));
                         permitAcquired = false;
                     } catch (RejectedExecutionException rejected) {
+                        execution.abandon();
+                        activeClaims.remove(claim.get().job().id(), execution);
                         // Do not mutate or release a claim after executor rejection. Scheduler recovery
                         // owns the bounded, fenced recovery once this lease expires.
                         processingPermits.release();
@@ -451,28 +509,23 @@ public class Worker {
         }
     }
 
-    private void processClaim(JobClaim claim) {
-        java.util.concurrent.atomic.AtomicBoolean ownershipLost = new java.util.concurrent.atomic.AtomicBoolean();
-        java.util.concurrent.atomic.AtomicReference<java.util.concurrent.ScheduledFuture<?>> renewalRef =
-                new java.util.concurrent.atomic.AtomicReference<>();
+    private void processClaim(JobClaim claim, ClaimExecution execution) {
         java.util.concurrent.ScheduledFuture<?> renewal = null;
+        execution.thread = Thread.currentThread();
         try {
+            if (execution.ownershipLost()) return;
             renewal = claimRenewalExecutor.scheduleAtFixedRate(() -> {
                 try {
                     if (!claimStore.renew(claim, config.claimLease())) {
-                        ownershipLost.set(true);
-                        java.util.concurrent.ScheduledFuture<?> task = renewalRef.get();
-                        if (task != null) task.cancel(false);
+                        execution.loseOwnership();
                     }
                 } catch (RuntimeException unavailable) {
                     // A failed renewal is fail-closed: no outcome is committed unless Redis
                     // confirms that this token still owns an unexpired claim.
-                    ownershipLost.set(true);
-                    java.util.concurrent.ScheduledFuture<?> task = renewalRef.get();
-                    if (task != null) task.cancel(false);
+                    execution.loseOwnership();
                 }
             }, config.claimRenewInterval().toMillis(), config.claimRenewInterval().toMillis(), TimeUnit.MILLISECONDS);
-            renewalRef.set(renewal);
+            execution.renewal = renewal;
 
             Job processing = claim.job();
             JobExecutor executor = executorRegistry.get(processing.type()).orElse(null);
@@ -492,25 +545,49 @@ public class Worker {
                     if (failure instanceof Error fatal) throw fatal;
                 }
             }
-            if (ownershipLost.get()) return;
+            if (execution.ownershipLost()) return;
             if (failure == null) {
                 Job completed = processing.withStatus(JobStatus.COMPLETED)
                         .withRevision(Math.addExact(processing.revision(), 1));
-                claimStore.complete(claim, completed);
-                JobMetrics.recordSafely(metrics::recordJobCompleted);
+                if (!beginSettlement(execution)) return;
+                try {
+                    claimStore.complete(claim, completed);
+                    JobMetrics.recordSafely(metrics::recordJobCompleted);
+                } finally {
+                    endSettlement(execution);
+                }
                 return;
             }
-            disposeClaimFailure(claim, failure);
+            disposeClaimFailure(claim, failure, execution);
         } catch (RuntimeException ignored) {
             // Ownership conflicts and Redis failures must never be converted into a second
             // failure disposition. The durable claim is recovered after its lease expires.
         } finally {
             if (renewal != null) renewal.cancel(false);
+            execution.thread = null;
+            activeClaims.remove(claim.job().id(), execution);
             processingPermits.release();
         }
     }
 
-    private void disposeClaimFailure(JobClaim claim, Throwable failure) {
+    private boolean beginSettlement(ClaimExecution execution) {
+        synchronized (execution) {
+            if (execution.ownershipLost) return false;
+            execution.settling = true;
+            synchronized (settlementMonitor) { activeSettlements++; }
+            return true;
+        }
+    }
+
+    private void endSettlement(ClaimExecution execution) {
+        synchronized (execution) { execution.settling = false; }
+        synchronized (settlementMonitor) {
+            activeSettlements--;
+            settlementMonitor.notifyAll();
+        }
+    }
+
+    private void disposeClaimFailure(JobClaim claim, Throwable failure, ClaimExecution execution) {
         Job processing = claim.job();
         String reason = executionFailureMessage(failure);
         Job failed = processing.withStatus(JobStatus.FAILED)
@@ -539,18 +616,50 @@ public class Worker {
             if (retry) {
                 // Redis errors/claim conflicts must escape to the caller's fail-closed path;
                 // they must not be reinterpreted as a terminal application failure.
-                claimStore.retry(claim, Objects.requireNonNull(retrying), Objects.requireNonNull(due));
-                JobMetrics.recordSafely(metrics::recordJobFailed);
-                JobMetrics.recordSafely(metrics::recordJobRetried);
+                if (!beginSettlement(execution)) return;
+                try {
+                    claimStore.retry(claim, Objects.requireNonNull(retrying), Objects.requireNonNull(due));
+                    JobMetrics.recordSafely(metrics::recordJobFailed);
+                    JobMetrics.recordSafely(metrics::recordJobRetried);
+                } finally {
+                    endSettlement(execution);
+                }
                 return;
             }
         }
         Job dead = failed.withMetadata("failure.reason", reason)
                 .withStatus(JobStatus.DEAD)
                 .withRevision(Math.addExact(processing.revision(), 1));
-        claimStore.deadLetter(claim, dead);
-        JobMetrics.recordSafely(metrics::recordJobFailed);
-        JobMetrics.recordSafely(metrics::recordJobMovedToDlq);
+        if (!beginSettlement(execution)) return;
+        try {
+            claimStore.deadLetter(claim, dead);
+            JobMetrics.recordSafely(metrics::recordJobFailed);
+            JobMetrics.recordSafely(metrics::recordJobMovedToDlq);
+        } finally {
+            endSettlement(execution);
+        }
+    }
+
+    private final class ClaimExecution {
+        private boolean ownershipLost;
+        private boolean settling;
+        private volatile Thread thread;
+        private volatile java.util.concurrent.ScheduledFuture<?> renewal;
+
+        private synchronized boolean ownershipLost() { return ownershipLost; }
+
+        private synchronized void loseOwnership() {
+            ownershipLost = true;
+            java.util.concurrent.ScheduledFuture<?> task = renewal;
+            if (task != null) task.cancel(false);
+        }
+
+        private synchronized void abandon() {
+            ownershipLost = true;
+            java.util.concurrent.ScheduledFuture<?> task = renewal;
+            if (task != null) task.cancel(false);
+            if (!settling && thread != null) thread.interrupt();
+        }
     }
 
     private void processJob(JobId jobId) {

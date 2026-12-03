@@ -1,12 +1,12 @@
 # ADR-015: Independent API, Worker, and Scheduler Processes
 
-- **Status:** Proposed for Phase 10; pending implementation review
+- **Status:** Accepted; API, scheduler, and Worker process compositions implemented in Phase 9 and Phase 10 Steps 1, 2, and 5
 - **Date:** 2026-11-29
 - **Deciders:** JobStream maintainers
 
 ## Context
 
-Phase 9 provides a runnable API process. Worker and scheduler domain services exist, but neither has production runtime composition. API, Worker, and scheduler have different availability, scaling, and shutdown needs. Process-local metrics are not shared across these processes.
+Phase 9 provides a runnable API process. Phase 10 adds independent scheduler and claim-aware Worker runtimes. API, Worker, and scheduler have different availability, scaling, and shutdown needs. Process-local metrics are not shared across these processes.
 
 ## Decision
 
@@ -29,6 +29,10 @@ Startup fails cleanly when Redis setup, legacy queue backfill, executor setup, o
 - Metrics remain process-scoped; API `/metrics` will not include Worker counters.
 - Separate commands need explicit shutdown hooks and integration tests.
 
+## Implementation status
+
+The `api`, `scheduler`, and `worker run` commands have independent compositions. `worker list` remains available. Worker executor implementations are discovered through `ServiceLoader` providers and must be supplied by the application on the runtime classpath; JobStream intentionally does not bundle a generic payload executor. Worker concurrency and queue selection are process-local. Worker shutdown uses one global deadline and cooperative interruption; if arbitrary executor code does not stop, its claim is left to expire for scheduler recovery. Metrics remain local to each process.
+
 ## Implementation notes
 
-Implement after review through focused composition/runtime steps. This record does not authorize implementing commands as part of Phase 10 Step 0.
+The process boundaries and commands above were delivered incrementally: API in Phase 9, scheduler in Phase 10 Step 2, and Worker runtime in Step 5. This ADR records the accepted architecture and implementation status; it does not imply that later deployment, authentication, or combined runtime work is complete.

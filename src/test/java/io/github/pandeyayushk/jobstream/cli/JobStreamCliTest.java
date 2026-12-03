@@ -40,7 +40,7 @@ class JobStreamCliTest {
     }
 
     @Test
-    void acceptsRuntimeSettingsAsPicocliOverridesWithoutAddingRuntimeCommands() {
+    void acceptsRuntimeSettingsAsPicocliOverridesAndPreservesWorkerCommands() {
         JobStreamCli cli = new JobStreamCli();
 
         int exitCode = JobStreamCli.createCommandLine(cli).execute(
@@ -65,7 +65,7 @@ class JobStreamCliTest {
         assertEquals(32, cli.runtimeConfig().scheduler().batchSize());
         assertTrue(JobStreamCli.createCommandLine(new JobStreamCli()).getSubcommands()
                 .get("worker").getCommandSpec().subcommands().containsKey("list"));
-        assertFalse(JobStreamCli.createCommandLine(new JobStreamCli()).getSubcommands()
+        assertTrue(JobStreamCli.createCommandLine(new JobStreamCli()).getSubcommands()
                 .get("worker").getCommandSpec().subcommands().containsKey("run"));
     }
 

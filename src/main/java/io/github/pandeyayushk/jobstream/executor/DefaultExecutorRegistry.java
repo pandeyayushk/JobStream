@@ -28,7 +28,9 @@ public class DefaultExecutorRegistry implements ExecutorRegistry {
                 "Job executor cannot be null"
         );
 
-        executors.put(jobType, executor);
+        if (executors.putIfAbsent(jobType, executor) != null) {
+            throw new IllegalArgumentException("A JobExecutor is already registered for type " + jobType);
+        }
     }
 
     @Override
@@ -46,5 +48,9 @@ public class DefaultExecutorRegistry implements ExecutorRegistry {
     @Override
     public boolean hasExecutor(String jobType) {
         return get(jobType).isPresent();
+    }
+
+    public int size() {
+        return executors.size();
     }
 }

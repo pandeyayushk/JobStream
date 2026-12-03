@@ -60,7 +60,7 @@ The delivery guarantee is at-least-once after lease expiry, not exactly-once. Ex
 ## Remaining operational limits
 
 - The implementation does not provide an automated legacy reconciliation command. Ambiguous legacy records require operator disposition as described above.
-- No production Worker command or composition is included in Step 3; that remains a later milestone.
+- Phase 10 Step 5 now supplies the production `jobstream worker run` command and Worker composition. It does not supply application-specific executor implementations; applications must provide `JobExecutorProvider` services.
 - Retry-policy identity/version is not persisted; retry delay is selected using the active Worker policy before atomic disposition.
 - Redis failover and clock changes remain operational risks; server time is used for lease decisions, while Redis durability and failover semantics are deployment concerns.
 
