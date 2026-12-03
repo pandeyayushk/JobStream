@@ -99,6 +99,37 @@ class RuntimeConfigLoaderTest {
         assertThrows(IllegalArgumentException.class, () -> loadEnv(RuntimeConfigLoader.SCHEDULER_POLL_INTERVAL_MS, "0"));
     }
 
+    @Test
+    void malformedIntegerAndDurationDoNotLeakRawValuesInMessagesOrCauses() {
+        assertSanitizedFailure(RuntimeConfigLoader.REDIS_PORT, "port-secret-abc");
+        assertSanitizedFailure(RuntimeConfigLoader.REDIS_COMMAND_TIMEOUT_MS, "timeout-secret-xyz");
+    }
+
+    @Test
+    void durationLimitsAreAppliedBySettingAtConfigurationLoad() {
+        assertThrows(IllegalArgumentException.class, () -> loadEnv(
+                RuntimeConfigLoader.REDIS_CONNECT_TIMEOUT_MS, "300001"));
+        assertThrows(IllegalArgumentException.class, () -> loadEnv(
+                RuntimeConfigLoader.REDIS_COMMAND_TIMEOUT_MS, "300001"));
+        assertThrows(IllegalArgumentException.class, () -> loadEnv(
+                RuntimeConfigLoader.SCHEDULER_POLL_INTERVAL_MS, "300001"));
+        assertEquals(Duration.ofMinutes(5), loadEnv(
+                RuntimeConfigLoader.REDIS_CONNECT_TIMEOUT_MS, "300000").redis().connectTimeout());
+        assertEquals(Duration.ofMinutes(10), loadEnv(
+                RuntimeConfigLoader.WORKER_SHUTDOWN_TIMEOUT_MS, "600000").worker().shutdownTimeout());
+        assertThrows(IllegalArgumentException.class, () -> loadEnv(
+                RuntimeConfigLoader.WORKER_SHUTDOWN_TIMEOUT_MS, "600001"));
+    }
+
+    private static void assertSanitizedFailure(String key, String rawValue) {
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                () -> loadEnv(key, rawValue));
+        for (Throwable current = failure; current != null; current = current.getCause()) {
+            assertFalse(current.getMessage() != null && current.getMessage().contains(rawValue));
+        }
+        assertNull(failure.getCause());
+    }
+
     private static RuntimeConfig loadEnv(String name, String value) {
         return RuntimeConfigLoader.load(Map.of(), Map.of(name, value));
     }

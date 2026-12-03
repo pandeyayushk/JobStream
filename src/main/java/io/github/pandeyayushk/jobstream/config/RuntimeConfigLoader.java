@@ -46,9 +46,11 @@ public final class RuntimeConfigLoader {
             throw new IllegalArgumentException("Redis port is outside TCP range");
         }
         Duration connectTimeout = millis(selected(cli, environment, REDIS_CONNECT_TIMEOUT_MS,
-                Long.toString(RedisConfig.DEFAULT_CONNECT_TIMEOUT.toMillis())), REDIS_CONNECT_TIMEOUT_MS);
+                Long.toString(RedisConfig.DEFAULT_CONNECT_TIMEOUT.toMillis())), REDIS_CONNECT_TIMEOUT_MS,
+                Duration.ofMinutes(5));
         Duration commandTimeout = millis(selected(cli, environment, REDIS_COMMAND_TIMEOUT_MS,
-                Long.toString(RedisConfig.DEFAULT_COMMAND_TIMEOUT.toMillis())), REDIS_COMMAND_TIMEOUT_MS);
+                Long.toString(RedisConfig.DEFAULT_COMMAND_TIMEOUT.toMillis())), REDIS_COMMAND_TIMEOUT_MS,
+                Duration.ofMinutes(5));
         String password = password(environment);
 
         String apiAddress = selected(cli, environment, API_BIND_ADDRESS, ApiConfig.DEFAULT_BIND_ADDRESS);
@@ -57,9 +59,11 @@ public final class RuntimeConfigLoader {
         int concurrency = integer(selected(cli, environment, WORKER_CONCURRENCY,
                 Integer.toString(WorkerRuntimeConfig.DEFAULT_CONCURRENCY)), WORKER_CONCURRENCY);
         Duration shutdownTimeout = millis(selected(cli, environment, WORKER_SHUTDOWN_TIMEOUT_MS,
-                Long.toString(WorkerRuntimeConfig.DEFAULT_SHUTDOWN_TIMEOUT.toMillis())), WORKER_SHUTDOWN_TIMEOUT_MS);
+                Long.toString(WorkerRuntimeConfig.DEFAULT_SHUTDOWN_TIMEOUT.toMillis())), WORKER_SHUTDOWN_TIMEOUT_MS,
+                Duration.ofMinutes(10));
         Duration pollInterval = millis(selected(cli, environment, SCHEDULER_POLL_INTERVAL_MS,
-                Long.toString(SchedulerRuntimeConfig.DEFAULT_POLL_INTERVAL.toMillis())), SCHEDULER_POLL_INTERVAL_MS);
+                Long.toString(SchedulerRuntimeConfig.DEFAULT_POLL_INTERVAL.toMillis())), SCHEDULER_POLL_INTERVAL_MS,
+                Duration.ofMinutes(5));
         int batchSize = integer(selected(cli, environment, SCHEDULER_BATCH_SIZE,
                 Integer.toString(SchedulerRuntimeConfig.DEFAULT_BATCH_SIZE)), SCHEDULER_BATCH_SIZE);
 
@@ -135,20 +139,25 @@ public final class RuntimeConfigLoader {
     private static int integer(String value, String key) {
         try {
             return Integer.parseInt(value);
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException(key + " must be a valid integer", e);
+        } catch (NumberFormatException ignored) {
+            throw new IllegalArgumentException(key + " must be a valid integer");
         }
     }
 
-    private static Duration millis(String value, String key) {
+    private static Duration millis(String value, String key, Duration maximum) {
+        long maximumMillis = maximum.toMillis();
         try {
             long parsed = Long.parseLong(value);
-            if (parsed < 1 || parsed > Duration.ofMinutes(10).toMillis()) {
-                throw new IllegalArgumentException(key + " must be between 1 and 600000 milliseconds");
+            if (parsed < 1 || parsed > maximumMillis) {
+                throw durationRangeError(key, maximumMillis);
             }
             return Duration.ofMillis(parsed);
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException(key + " must be a valid millisecond duration", e);
+        } catch (NumberFormatException ignored) {
+            throw new IllegalArgumentException(key + " must be a whole number of milliseconds");
         }
+    }
+
+    private static IllegalArgumentException durationRangeError(String key, long maximumMillis) {
+        return new IllegalArgumentException(key + " must be between 1 and " + maximumMillis + " milliseconds");
     }
 }
