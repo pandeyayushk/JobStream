@@ -5,6 +5,7 @@ import io.github.pandeyayushk.jobstream.api.JobStreamApiServer;
 import io.github.pandeyayushk.jobstream.api.RedisReadinessCheck;
 import io.github.pandeyayushk.jobstream.config.ApiConfig;
 import io.github.pandeyayushk.jobstream.config.RedisConfig;
+import io.github.pandeyayushk.jobstream.config.RuntimeConfig;
 import io.github.pandeyayushk.jobstream.metrics.JobMetrics;
 import io.github.pandeyayushk.jobstream.metrics.ProcessLocalJobMetrics;
 import io.github.pandeyayushk.jobstream.persistence.JobRepository;
@@ -18,6 +19,10 @@ import io.github.pandeyayushk.jobstream.queue.RedisJobSubmissionStore;
 import io.github.pandeyayushk.jobstream.queue.RedisQueueRegistry;
 import io.github.pandeyayushk.jobstream.retry.DeadLetterQueue;
 import io.github.pandeyayushk.jobstream.retry.RedisDeadLetterQueue;
+import io.github.pandeyayushk.jobstream.runtime.JedisRedisClientFactory;
+import io.github.pandeyayushk.jobstream.runtime.RedisApplicationComposition;
+import io.github.pandeyayushk.jobstream.runtime.RedisClientFactory;
+import io.github.pandeyayushk.jobstream.runtime.RedisConnectivityCheck;
 import io.github.pandeyayushk.jobstream.serialization.JacksonJsonCodec;
 import io.github.pandeyayushk.jobstream.serialization.JacksonJobSerializer;
 import io.github.pandeyayushk.jobstream.serialization.JobSerializer;
@@ -31,15 +36,19 @@ import java.util.Objects;
 public final class CliContext implements AutoCloseable {
 
     private final RedisConfig redisConfig;
+    private final RuntimeConfig runtimeConfig;
     private final JobMetrics jobMetrics = new ProcessLocalJobMetrics();
 
-    private RedisClient client;
+    private final RedisClientFactory redisClientFactory;
+    private final RedisConnectivityCheck connectivityCheck;
+    private RedisApplicationComposition composition;
     private JobRepository jobRepository;
     private QueueCoordinator queueCoordinator;
     private JobQueue jobQueue;
     private WorkerRegistry workerRegistry;
     private DeadLetterQueue deadLetterQueue;
     private RedisQueueRegistry queueRegistry;
+    private JobStreamApiServer apiServer;
 
     public CliContext(String host, int port) {
         this(host, port, null);
@@ -60,11 +69,27 @@ public final class CliContext implements AutoCloseable {
     }
 
     public CliContext(RedisConfig redisConfig) {
-        this.redisConfig = Objects.requireNonNull(redisConfig, "Redis config cannot be null");
+        this(RuntimeConfig.defaults(Objects.requireNonNull(redisConfig, "Redis config cannot be null")));
+    }
+
+    public CliContext(RuntimeConfig runtimeConfig) {
+        this(runtimeConfig, new JedisRedisClientFactory(), RedisConnectivityCheck.ping());
+    }
+
+    CliContext(RuntimeConfig runtimeConfig, RedisClientFactory redisClientFactory,
+               RedisConnectivityCheck connectivityCheck) {
+        this.runtimeConfig = Objects.requireNonNull(runtimeConfig, "Runtime config cannot be null");
+        this.redisConfig = runtimeConfig.redis();
+        this.redisClientFactory = Objects.requireNonNull(redisClientFactory, "Redis client factory cannot be null");
+        this.connectivityCheck = Objects.requireNonNull(connectivityCheck, "Connectivity check cannot be null");
     }
 
     public RedisConfig redisConfig() {
         return redisConfig;
+    }
+
+    public RuntimeConfig runtimeConfig() {
+        return runtimeConfig;
     }
 
     public JobRepository jobRepository() {
@@ -98,7 +123,7 @@ public final class CliContext implements AutoCloseable {
     }
 
     /** Backfills legacy queue names before the API can serve inspection requests. */
-    public JobStreamApiServer startApiServer(ApiConfig apiConfig) {
+    public synchronized JobStreamApiServer startApiServer(ApiConfig apiConfig) {
         Objects.requireNonNull(apiConfig, "API config cannot be null");
         JobStreamApiServer server = null;
         try {
@@ -116,12 +141,19 @@ public final class CliContext implements AutoCloseable {
                     apiConfig, new RedisReadinessCheck(redisConfig), JacksonJsonCodec.shared(), dependencies
             );
             server.start();
+            apiServer = server;
             return server;
-        } catch (RuntimeException e) {
-            if (server != null) server.close();
+        } catch (RuntimeException | Error e) {
+            if (server != null) {
+                try {
+                    server.close();
+                } catch (RuntimeException | Error closeFailure) {
+                    e.addSuppressed(closeFailure);
+                }
+            }
             try {
                 close();
-            } catch (RuntimeException closeFailure) {
+            } catch (RuntimeException | Error closeFailure) {
                 e.addSuppressed(closeFailure);
             }
             throw e;
@@ -133,13 +165,14 @@ public final class CliContext implements AutoCloseable {
     }
 
     private synchronized void initialize() {
-        if (client != null) {
+        if (composition != null) {
             return;
         }
 
-        RedisClient created = RedisClient.create(
-                redisConfig.host(), redisConfig.port(), null, redisConfig.password()
+        RedisApplicationComposition opened = RedisApplicationComposition.open(
+                redisConfig, redisClientFactory, connectivityCheck
         );
+        RedisClient created = opened.client();
 
         try {
             JobSerializer serializer = new JacksonJobSerializer();
@@ -167,11 +200,11 @@ public final class CliContext implements AutoCloseable {
                     jobMetrics
             );
             queueRegistry = new RedisQueueRegistry(created);
-            client = created;
-        } catch (RuntimeException e) {
+            composition = opened;
+        } catch (RuntimeException | Error e) {
             try {
-                created.close();
-            } catch (RuntimeException closeFailure) {
+                opened.close();
+            } catch (RuntimeException | Error closeFailure) {
                 e.addSuppressed(closeFailure);
             }
             jobRepository = null;
@@ -186,14 +219,33 @@ public final class CliContext implements AutoCloseable {
 
     @Override
     public synchronized void close() {
-        RedisClient closing = client;
-        client = null;
+        JobStreamApiServer server = apiServer;
+        apiServer = null;
+        RedisApplicationComposition closing = composition;
+        composition = null;
         jobRepository = null;
         queueCoordinator = null;
         jobQueue = null;
         workerRegistry = null;
         deadLetterQueue = null;
         queueRegistry = null;
-        if (closing != null) closing.close();
+        Throwable failure = null;
+        if (server != null) {
+            try {
+                server.close();
+            } catch (RuntimeException | Error closeFailure) {
+                failure = closeFailure;
+            }
+        }
+        if (closing != null) {
+            try {
+                closing.close();
+            } catch (RuntimeException | Error closeFailure) {
+                if (failure == null) failure = closeFailure;
+                else failure.addSuppressed(closeFailure);
+            }
+        }
+        if (failure instanceof RuntimeException runtimeFailure) throw runtimeFailure;
+        if (failure instanceof Error errorFailure) throw errorFailure;
     }
 }

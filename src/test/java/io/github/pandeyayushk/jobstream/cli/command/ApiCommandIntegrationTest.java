@@ -154,4 +154,17 @@ class ApiCommandIntegrationTest {
             context.close();
         }
     }
+
+    @Test
+    void contextClosesOwnedApiServerBeforeItsRedisCompositionAndIsIdempotent() {
+        CliContext context = new CliContext(new RedisConfig("localhost", 6379, null));
+        var server = context.startApiServer(new ApiConfig("127.0.0.1", 0,
+                ApiConfig.DEFAULT_MAX_REQUEST_BODY_BYTES, 2, 16));
+
+        context.close();
+        context.close();
+        server.close();
+
+        assertThrows(IllegalStateException.class, server::boundPort);
+    }
 }

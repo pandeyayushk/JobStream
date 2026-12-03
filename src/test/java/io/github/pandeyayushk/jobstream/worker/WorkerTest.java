@@ -124,6 +124,7 @@ class WorkerTest {
         assertTrue(
                 handled.await(3, TimeUnit.SECONDS)
         );
+        assertTrue(repository.completedJobSaved.await(3, TimeUnit.SECONDS));
 
         assertEquals(
                 JobStatus.COMPLETED,
@@ -851,6 +852,7 @@ class WorkerTest {
         private final CountDownLatch failedJobSaved = new CountDownLatch(1);
         private final CountDownLatch retryingJobSaved = new CountDownLatch(1);
         private final CountDownLatch saveFailure = new CountDownLatch(1);
+        private final CountDownLatch completedJobSaved = new CountDownLatch(1);
         private volatile JobStatus failOnStatus;
 
         @Override
@@ -872,6 +874,9 @@ class WorkerTest {
             }
             if (persisted.status() == JobStatus.RETRYING) {
                 retryingJobSaved.countDown();
+            }
+            if (persisted.status() == JobStatus.COMPLETED) {
+                completedJobSaved.countDown();
             }
             return persisted;
         }

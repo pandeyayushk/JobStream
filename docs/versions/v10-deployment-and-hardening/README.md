@@ -15,8 +15,8 @@ Out of scope for this phase: a mandatory combined `all` process, Kubernetes/Helm
 | Area | Implemented capability | Production gap |
 |---|---|---|
 | Packaging and CLI | Maven Shade produces an executable JAR whose entry point is `JobStreamCli`; Picocli has `api`, `job`, `queue`, `worker list`, and `dlq` commands. | No `worker run` or `scheduler` runtime command. `Main` remains a placeholder and is not the JAR manifest entry point. |
-| Configuration | `RedisConfig` has host, port, and optional password. `JobStreamCli` reads `JOBSTREAM_REDIS_PASSWORD`; API has immutable `ApiConfig` with loopback/8080 defaults. | No shared runtime config model or environment loader for worker/scheduler/API authentication. Root Redis host/port are CLI options. |
-| Redis ownership | `CliContext` lazily creates one application `RedisClient`, shares it among API services, and closes it. Readiness deliberately creates and closes an isolated client with the same credentials. | No reusable composition boundary for worker or scheduler processes. |
+| Configuration | `RuntimeConfigLoader` resolves CLI overrides, then `JOBSTREAM_*` values, then defaults. It produces immutable Redis, API, Worker-settings, and scheduler-settings values. | Worker and scheduler settings are configuration only; their runtime loops are not implemented. |
+| Redis ownership | `CliContext` owns one `RedisApplicationComposition` and its configured `RedisClient`, shares that client among API services, and closes it after stopping the API server. Readiness deliberately creates and closes an isolated client with the same credentials/timeouts. | No reusable process composition for Worker or scheduler runtimes yet. |
 | API | `jobstream api` runs queue backfill before the listener and starts the bounded JDK HTTP server. Liveness is process-only; readiness PINGs Redis. | API has no built-in authentication; it currently allows remote binding only with explicit `--allow-remote` and warns. |
 | Jobs and queue | Immutable Job records are authoritative; writes use revision CAS. Queue submission and poller release atomically update the Job/indexes and priority queue. Priority is Redis ZSET ordering with FIFO ties. | Queue dequeue removes a JobId from the ready ZSET before Worker persists `PROCESSING`; this is not an atomic claim. |
 | Scheduler | `RedisJobScheduler` atomically updates a Job's `scheduledAt`, delayed ZSET, and target Hash. `RedisSchedulerPoller.pollOnce(batchSize)` releases eligible PENDING/RETRYING jobs atomically per Job and uses a persistent rotating cursor. | No long-running scheduler loop or production lifecycle exists. |
@@ -44,9 +44,9 @@ Commands are separate lifetimes: `jobstream api`, `jobstream worker run`, and `j
 
 ### Composition and ownership
 
-Each process gets one immutable runtime configuration and one explicit composition root. That root constructs one application Redis client, serializer/codec and the process's services; it owns and closes the client exactly once. Redis collaborators borrow the injected client and do not close it. The API readiness probe may keep its existing isolated short-lived client, configured from the same `RedisConfig`, because probe failure must not poison or close the application's connection. The Worker runtime is `jobstream worker run`, while `jobstream worker list` continues to inspect registered Workers without starting or stopping them.
+The intended process composition remains one immutable runtime configuration and one explicit composition root per process. Step 1 implements this boundary for the existing API command through `CliContext` and `RedisApplicationComposition`: the context owns one application client; repositories, queues and registries borrow it. Closing the context first closes its API server, then closes the owned client exactly once. API readiness continues to use a separate short-lived client built from the same credentials and timeout values. The Worker runtime is planned as `jobstream worker run`, while `jobstream worker list` continues to inspect registered Workers without starting or stopping them; no Worker or scheduler composition is created in this step.
 
-Composition startup is ordered: parse and validate config; create Redis client; perform a bounded Redis PING; construct repositories/queue/scheduler/registry and process-local metrics; perform API legacy queue backfill when in API mode; then start the server or runtime loop. Any failed stage closes already-created resources in reverse order and exits nonzero. Shutdown stops accepting new work/acquisition, drains according to bounded policy, closes component executors, then closes Redis. Do not log passwords, Redis URLs containing credentials, payloads, or raw internal exceptions.
+Composition startup is ordered: parse CLI options and load/validate configuration; create the Redis client with configured connect and command timeouts; perform a Redis PING; construct process dependencies; run API legacy queue backfill; then start the API server. Any failed stage closes created resources in reverse order and preserves the startup error, attaching cleanup failures as suppressed exceptions. The shared Redis client is not closed by borrowed services. API shutdown stops the HTTP server before closing the client. Do not log passwords, Redis URLs containing credentials, payloads, or raw internal exceptions.
 
 Failure isolation follows process boundaries: an API crash does not stop workers; a scheduler crash does not stop ready-queue consumption; one Worker process crash does not stop other replicas. Redis remains the shared availability boundary. A process-local metrics snapshot covers only the process holding it. No API value should be described as cluster-wide.
 
@@ -139,6 +139,30 @@ Keep the existing `RedisConfig` and `ApiConfig`; add narrowly scoped immutable r
 | Scheduler batch size | `JOBSTREAM_SCHEDULER_BATCH_SIZE` | `100`; positive and upper bounded |
 | Redis operation timeout | `JOBSTREAM_REDIS_TIMEOUT` | proposed finite default; exact value decided from Jedis behavior/load tests |
 | Logging level | `JOBSTREAM_LOG_LEVEL` | existing JUL default; explicit allowlist |
+
+### Step 1 implementation status
+
+The following configuration and lifecycle foundation is implemented. The keys listed here are the actual names; the authentication token and logging-level rows above remain future design items and are not loaded by this step.
+
+| Setting | CLI option | Environment key | Default | Validation |
+|---|---|---|---|---|
+| Redis host | `--host` | `JOBSTREAM_REDIS_HOST` | `localhost` | Nonblank |
+| Redis port | `--port` | `JOBSTREAM_REDIS_PORT` | `6379` | 1–65535 |
+| Redis password | None (not accepted on command line) | `JOBSTREAM_REDIS_PASSWORD` | Unset | Nonempty if present |
+| Redis password file | None | `JOBSTREAM_REDIS_PASSWORD_FILE` | Unset | Readable regular file, nonempty; only one password source may be set |
+| Redis connection timeout | `--redis-connect-timeout-ms` | `JOBSTREAM_REDIS_CONNECT_TIMEOUT_MS` | `2000` ms | 1 ms–5 min |
+| Redis command/socket timeout | `--redis-command-timeout-ms` | `JOBSTREAM_REDIS_COMMAND_TIMEOUT_MS` | `2000` ms | 1 ms–5 min |
+| API bind address | `api --bind-address` | `JOBSTREAM_API_BIND_ADDRESS` | `127.0.0.1` | Valid address; non-loopback still requires `--allow-remote` |
+| API port | `api --api-port` | `JOBSTREAM_API_PORT` | `8080` | 0–65535 (`0` supports ephemeral binding/tests) |
+| Worker queue | `--worker-queue` | `JOBSTREAM_WORKER_QUEUE` | `default` | Nonblank |
+| Worker concurrency | `--worker-concurrency` | `JOBSTREAM_WORKER_CONCURRENCY` | `4` | 1–256 |
+| Worker shutdown timeout | `--worker-shutdown-timeout-ms` | `JOBSTREAM_WORKER_SHUTDOWN_TIMEOUT_MS` | `30000` ms | 1 ms–10 min |
+| Scheduler poll interval | `--scheduler-poll-interval-ms` | `JOBSTREAM_SCHEDULER_POLL_INTERVAL_MS` | `250` ms | 1 ms–5 min |
+| Scheduler batch size | `--scheduler-batch-size` | `JOBSTREAM_SCHEDULER_BATCH_SIZE` | `100` | 1–10000 |
+
+For non-secret settings, precedence is explicit CLI option, then environment value, then the documented default. A supplied but invalid value fails validation; it is never silently replaced by a lower-precedence value. Passwords are intentionally excluded from CLI options: configure exactly one of the password environment variable or file key. Password files are UTF-8; one final line ending is removed, but other whitespace is preserved. Empty/unreadable files fail startup. Configuration representations redact the password and validation messages do not echo configured values.
+
+The API client is created by `JedisRedisClientFactory` using the configured credentials, connection timeout and socket/command timeout; `RedisApplicationComposition` performs PING before exposing the client and owns its idempotent close. `RedisReadinessCheck` constructs a separate short-lived client from the same `RedisConfig`, including password and timeouts. Worker and scheduler values are validated and available in `RuntimeConfig`, but this step starts neither runtime.
 
 API authentication configuration should remain separate from Redis authentication. Worker selection and poller settings do not belong in `ApiConfig`. Do not put retry policy per-job values in global config where persisted Job fields already own retry count/max retries.
 

@@ -7,6 +7,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.PrintWriter;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -36,6 +37,36 @@ class JobStreamCliTest {
         assertEquals(0, exitCode);
         assertEquals("redis.example.com", cli.getHost());
         assertEquals(6380, cli.getPort());
+    }
+
+    @Test
+    void acceptsRuntimeSettingsAsPicocliOverridesWithoutAddingRuntimeCommands() {
+        JobStreamCli cli = new JobStreamCli();
+
+        int exitCode = JobStreamCli.createCommandLine(cli).execute(
+                "--host", "cli-redis",
+                "--port", "6382",
+                "--redis-command-timeout-ms", "1500",
+                "--worker-queue", "email",
+                "--worker-concurrency", "12",
+                "--worker-shutdown-timeout-ms", "45000",
+                "--scheduler-poll-interval-ms", "500",
+                "--scheduler-batch-size", "32"
+        );
+
+        assertEquals(0, exitCode);
+        assertEquals("cli-redis", cli.runtimeConfig().redis().host());
+        assertEquals(6382, cli.runtimeConfig().redis().port());
+        assertEquals(java.time.Duration.ofMillis(1500), cli.runtimeConfig().redis().commandTimeout());
+        assertEquals("email", cli.runtimeConfig().worker().queueName());
+        assertEquals(12, cli.runtimeConfig().worker().concurrency());
+        assertEquals(java.time.Duration.ofSeconds(45), cli.runtimeConfig().worker().shutdownTimeout());
+        assertEquals(java.time.Duration.ofMillis(500), cli.runtimeConfig().scheduler().pollInterval());
+        assertEquals(32, cli.runtimeConfig().scheduler().batchSize());
+        assertTrue(JobStreamCli.createCommandLine(new JobStreamCli()).getSubcommands()
+                .get("worker").getCommandSpec().subcommands().containsKey("list"));
+        assertFalse(JobStreamCli.createCommandLine(new JobStreamCli()).getSubcommands()
+                .get("worker").getCommandSpec().subcommands().containsKey("run"));
     }
 
     @Test
