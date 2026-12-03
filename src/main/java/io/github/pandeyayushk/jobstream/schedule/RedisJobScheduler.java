@@ -3,6 +3,7 @@ package io.github.pandeyayushk.jobstream.schedule;
 import io.github.pandeyayushk.jobstream.job.Job;
 import io.github.pandeyayushk.jobstream.job.JobId;
 import io.github.pandeyayushk.jobstream.job.JobStatus;
+import io.github.pandeyayushk.jobstream.redis.RedisEpochMillisScore;
 import io.github.pandeyayushk.jobstream.serialization.JobSerializer;
 import redis.clients.jedis.RedisClient;
 import redis.clients.jedis.exceptions.JedisException;
@@ -20,7 +21,6 @@ public final class RedisJobScheduler implements JobScheduler {
     public static final String TARGETS_KEY = "jobstream:schedule:targets";
     private static final String JOB_KEY_PREFIX = "jobstream:job:";
     private static final int MAX_COMPARE_AND_SET_ATTEMPTS = 32;
-    private static final long MAX_EXACT_REDIS_INTEGER = 1L << 53;
 
     private static final String SCHEDULE_SCRIPT = """
             local queueType = redis.call('TYPE', KEYS[2]).ok
@@ -83,7 +83,7 @@ public final class RedisJobScheduler implements JobScheduler {
     public void schedule(JobId jobId, Instant executeAt, String targetQueue) {
         validate(jobId, targetQueue);
         Objects.requireNonNull(executeAt, "Execution timestamp cannot be null");
-        long score = toRedisScore(executeAt);
+        long score = RedisEpochMillisScore.fromInstant(executeAt);
         String jobKey = JOB_KEY_PREFIX + jobId;
 
         try {
@@ -176,18 +176,4 @@ public final class RedisJobScheduler implements JobScheduler {
         }
     }
 
-    private static long toRedisScore(Instant instant) {
-        final long epochMillis;
-        try {
-            epochMillis = instant.toEpochMilli();
-        } catch (ArithmeticException e) {
-            throw new IllegalArgumentException("Execution timestamp is outside epoch-millisecond range", e);
-        }
-        if (epochMillis < -MAX_EXACT_REDIS_INTEGER || epochMillis > MAX_EXACT_REDIS_INTEGER) {
-            throw new IllegalArgumentException(
-                    "Execution timestamp cannot be represented exactly as a Redis Sorted Set score"
-            );
-        }
-        return epochMillis;
-    }
 }

@@ -3,6 +3,7 @@ package io.github.pandeyayushk.jobstream.schedule;
 import io.github.pandeyayushk.jobstream.job.Job;
 import io.github.pandeyayushk.jobstream.job.JobId;
 import io.github.pandeyayushk.jobstream.job.JobStatus;
+import io.github.pandeyayushk.jobstream.redis.RedisEpochMillisScore;
 import io.github.pandeyayushk.jobstream.queue.RedisPriorityQueueStore;
 import io.github.pandeyayushk.jobstream.serialization.JobSerializer;
 import io.github.pandeyayushk.jobstream.serialization.SerializationException;
@@ -22,7 +23,6 @@ public final class RedisSchedulerPoller implements SchedulerPoller {
     private static final String JOB_KEY_PREFIX = "jobstream:job:";
     private static final String STATUS_KEY_PREFIX = "jobstream:status:";
     private static final int MAX_CAS_ATTEMPTS = 8;
-    private static final long MAX_EXACT_REDIS_INTEGER = 1L << 53;
 
     /* Atomically advances a persistent rank through the currently due sorted-set entries. */
     private static final String SELECT_CANDIDATES_SCRIPT = """
@@ -172,7 +172,7 @@ public final class RedisSchedulerPoller implements SchedulerPoller {
     @Override
     public SchedulerPollResult pollOnce(int batchSize) {
         if (batchSize <= 0) throw new IllegalArgumentException("Batch size must be positive");
-        long now = redisMillis(clock.instant());
+        long now = RedisEpochMillisScore.fromInstant(clock.instant());
         try {
             List<String> due = selectDueCandidates(now, batchSize);
             int released = 0;
@@ -306,19 +306,6 @@ public final class RedisSchedulerPoller implements SchedulerPoller {
 
     private static JobSchedulingException incompatibleKeys(JobId id) {
         return new JobSchedulingException("Incompatible Redis key types while releasing Job " + id);
-    }
-
-    private static long redisMillis(Instant instant) {
-        final long millis;
-        try {
-            millis = instant.toEpochMilli();
-        } catch (ArithmeticException e) {
-            throw new IllegalArgumentException("Clock instant is outside epoch-millisecond range", e);
-        }
-        if (millis < -MAX_EXACT_REDIS_INTEGER || millis > MAX_EXACT_REDIS_INTEGER) {
-            throw new IllegalArgumentException("Clock instant cannot be represented exactly as a Redis score");
-        }
-        return millis;
     }
 
     private enum Outcome { RELEASED, CLEANED, DEFERRED, RACED }

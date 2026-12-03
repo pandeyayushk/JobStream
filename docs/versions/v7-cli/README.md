@@ -30,7 +30,7 @@ jobstream
     └── purge
 ```
 
-- `job submit --type <type> --payload <json> [--queue <name>]` accepts a JSON object payload, defaults the queue to `default`, submits through `QueueCoordinator`, and prints the created Job ID and queue.
+- `job submit --type <type> --payload <json> [--queue <name>] [--priority <int>] [--delay-ms <long>]` accepts a JSON object payload, defaults the queue to `default`, priority to `0`, and delay to `0` milliseconds. Immediate submissions use the atomic queue path; positive delays atomically persist a PENDING Job and its scheduler indexes. The command prints the created Job ID, queue, priority, and immediate/delayed mode (including the due time for delayed submissions).
 - `job status <jobId>` loads the Job from `JobRepository` and prints type, status, retry counts, timestamps, and available failure diagnostics. Invalid IDs and unknown jobs produce clear errors.
 - `queue size <name>` reports queue length. `queue peek <name> [--limit <n>]` displays queued IDs without removing them; absent a limit it requests the full current queue.
 - `worker list` displays active workers from `WorkerRegistry` using the available worker information.

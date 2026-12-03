@@ -1,6 +1,6 @@
 # Phase 10 — Deployment & Production Hardening
 
-**Status: Steps 0–5 complete.** Authentication, CLI scheduling/priority options, container deployment, and final release hardening remain planned. Phase 9 is complete. This document replaces the earlier Phase 10 proposal, whose combined `all` mode and general-purpose configuration framework do not match the current architecture or intended deployment boundary.
+**Status: Steps 0–6 complete.** Authentication, container deployment, and final release hardening remain planned. Phase 9 is complete. This document replaces the earlier Phase 10 proposal, whose combined `all` mode and general-purpose configuration framework do not match the current architecture or intended deployment boundary.
 
 ## 1. Goals and non-goals
 
@@ -23,6 +23,14 @@ Out of scope for this phase: a mandatory combined `all` process, Kubernetes/Helm
 | Worker | `jobstream worker run` composes a claim-aware Worker with explicit ServiceLoader executor registrations, independent bounded heartbeat and lease-renewal executors, token-fenced outcomes, and per-process bounded concurrency. | External side effects remain at-least-once and may repeat after lease expiry; handlers must account for retries and duplicates. |
 | Retry and DLQ | Retry/backoff is committed atomically with RETRYING, scheduledAt, and scheduler indexes under verified claim ownership; terminal failure commits DEAD and DLQ membership atomically. | Retry policy identity/version is not persisted across rolling deployments. |
 | Metrics | Five process-local counters and Redis-backed API gauges. | Counters are process-local; API cannot aggregate Worker process counters. |
+
+### CLI priority and delayed submission (Step 6)
+
+The existing `job submit --type <type> --payload <json> [--queue <name>]` syntax remains compatible. It now also accepts `--priority <int>` (default `0`) and `--delay-ms <long>` (default `0`). The full Java integer priority range is accepted; larger values are rejected by Picocli. Negative delays are rejected. A zero delay follows the existing atomic immediate submission path, while a positive delay creates a new `PENDING` Job and schedules it for the selected queue.
+
+Delayed creation uses `RedisDelayedJobSubmissionStore`; it does not save a Job and then call `RedisJobScheduler.schedule`. One Lua operation checks for duplicate Job IDs and validates the Job, `PENDING` status Set, delayed Sorted Set, and destination Hash key types before writing anything. It then stores the authoritative serialized Job (including priority, full `scheduledAt`, and revision 1), adds the status index, adds the JobId to `jobstream:schedule:delayed` with an epoch-millisecond score, and writes its destination to `jobstream:schedule:targets`. The Job remains `PENDING` and is not inserted into a ready queue until the existing scheduler poller releases it atomically. The poller then uses the persisted priority and destination to preserve priority ordering and FIFO ties.
+
+The due Instant is derived from the injected application Clock. The scheduler index stores epoch milliseconds only, so values outside Redis's exact integer score range (+/-2^53) and positive delays that truncate below one millisecond are rejected before persistence; the serialized Job retains the full Instant. Delayed and immediate successful creation each increment `jobs_submitted_total` once, after their durable operation succeeds. Rejected, duplicate, or failed creation does not increment it. No new Redis schema is introduced, and API submission fields remain unchanged.
 
 The executable manifest points to `io.github.pandeyayushk.jobstream.cli.JobStreamCli`. The implemented commands are `jobstream api`, `jobstream scheduler`, and `jobstream worker run`; the existing `jobstream worker list` inspection command remains intact. No combined mode dispatcher is required.
 
@@ -230,12 +238,12 @@ flowchart TD
 | 3 | Worker claim, lease, and recovery | **Complete.** Atomic claim/state/index protocol, unique fencing tokens bound to source queue identity, lease renewal, atomic retry/DLQ disposition, and bounded scheduler-owned recovery; real-Redis tests pass. Stop old Workers first and manually reconcile ambiguous legacy records; no automated migration tool is included. |
 | 4 | Durable retry and terminal failure | Atomic retry/DLQ disposition is implemented and verified as part of Step 3. Retry-policy identity/versioning remains deferred. |
 | 5 | Worker process runtime | **Complete.** `worker run`, ServiceLoader executor composition, selected queue/concurrency, heartbeats and isolated lease renewals, global bounded shutdown, multi-Worker claim competition and lease-expiry tests. |
-| 6 | CLI priority and delayed submission | Priority uses existing atomic submission path; delayed new-job creation uses an atomic create-and-schedule operation, not save-then-schedule; validate flags and preserve current commands. |
+| 6 | CLI priority and delayed submission | **Complete.** `--priority` and `--delay-ms` preserve existing commands; delayed Job creation atomically writes the PENDING record and scheduler indexes; immediate submission remains on the existing atomic queue path. |
 | 7 | API authentication and remote hardening | Auth contract, token secret source, route coverage, constant-time compare, safe 401/403, proxy/TLS guidance, unauthenticated health policy and tests. |
 | 8 | Docker and Compose | Non-root multi-stage image, private Redis network/volume, API/Worker/scheduler services, health semantics, secrets, stop grace, smoke test. |
 | 9 | Final integration | Failure injection, clean Java 21 build/tests, packaged CLI/API/runtime smoke tests, dependency/security review, docs and recovery procedures. |
 
-Step 3 extends the scheduler runtime with bounded expired-claim recovery and changes the Redis-backed Worker path to claims. Step 3 was intentionally ahead of Step 5 so the production runtime uses the fenced protocol. Step 4's atomic disposition is included and tested with Step 3. Step 6's delayed submission depends on durable retry scheduling semantics but also needs an atomic first-persist path, because `RedisJobScheduler.schedule` currently requires an already persisted Job. Authentication must precede the Compose milestone that allows proxy-facing remote access.
+Step 3 extends the scheduler runtime with bounded expired-claim recovery and changes the Redis-backed Worker path to claims. Step 3 was intentionally ahead of Step 5 so the production runtime uses the fenced protocol. Step 4's atomic disposition is included and tested with Step 3. Step 6 adds an atomic first-persist operation for CLI delayed submissions; the existing `RedisJobScheduler.schedule` remains for already persisted Jobs and retry disposition. Authentication must precede the Compose milestone that allows proxy-facing remote access.
 
 ## 12. Phase 10 ADRs
 

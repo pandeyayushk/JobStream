@@ -14,6 +14,7 @@ import picocli.CommandLine.Parameters;
 import picocli.CommandLine.ParentCommand;
 
 import java.util.Map;
+import java.time.Duration;
 import java.util.concurrent.Callable;
 
 @Command(
@@ -73,22 +74,49 @@ public final class JobCommand implements Runnable {
         )
         private String queueName;
 
+        @Option(
+                names = "--priority",
+                defaultValue = "0",
+                description = "Numeric Job priority (higher values run first)."
+        )
+        private Integer priority;
+
+        @Option(
+                names = "--delay-ms",
+                defaultValue = "0",
+                description = "Delay before execution in milliseconds; zero submits immediately."
+        )
+        private Long delayMillis;
+
         @Override
         public Integer call() {
             Map<String, Object> payloadMap =
                     parsePayload(payloadJson);
 
+            if (delayMillis < 0) {
+                throw new IllegalArgumentException("--delay-ms cannot be negative");
+            }
+
             Payload payload = Payload.of(payloadMap);
-            Job job = Job.create(type, payload);
+            Job job = Job.create(type, payload).withPriority(priority);
 
             QueueCoordinator queueCoordinator =
                     parent.context().queueCoordinator();
 
-            queueCoordinator.submit(job, queueName);
+            boolean delayed = delayMillis > 0;
+            Job persisted = delayed
+                    ? queueCoordinator.submitDelayed(job, queueName, Duration.ofMillis(delayMillis))
+                    : queueCoordinator.submit(job, queueName);
 
             System.out.println("Job submitted successfully.");
-            System.out.println("Job ID: " + job.id());
+            System.out.println("Job ID: " + persisted.id());
+            System.out.println("Type: " + persisted.type());
             System.out.println("Queue: " + queueName);
+            System.out.println("Priority: " + persisted.priority());
+            System.out.println("Submission mode: " + (delayed ? "delayed" : "immediate"));
+            if (delayed) {
+                System.out.println("Scheduled execution time: " + persisted.scheduledAt().orElseThrow());
+            }
 
             return 0;
         }

@@ -13,12 +13,14 @@ import io.github.pandeyayushk.jobstream.persistence.RedisJobRepository;
 import io.github.pandeyayushk.jobstream.queue.JobQueue;
 import io.github.pandeyayushk.jobstream.queue.QueueCoordinator;
 import io.github.pandeyayushk.jobstream.queue.QueueCoordinatorImp;
+import io.github.pandeyayushk.jobstream.queue.DelayedJobSubmissionStore;
 import io.github.pandeyayushk.jobstream.queue.QueueRegistry;
 import io.github.pandeyayushk.jobstream.queue.RedisJobQueue;
 import io.github.pandeyayushk.jobstream.queue.RedisJobSubmissionStore;
 import io.github.pandeyayushk.jobstream.queue.RedisQueueRegistry;
 import io.github.pandeyayushk.jobstream.retry.DeadLetterQueue;
 import io.github.pandeyayushk.jobstream.retry.RedisDeadLetterQueue;
+import io.github.pandeyayushk.jobstream.schedule.RedisDelayedJobSubmissionStore;
 import io.github.pandeyayushk.jobstream.runtime.JedisRedisClientFactory;
 import io.github.pandeyayushk.jobstream.runtime.RedisApplicationComposition;
 import io.github.pandeyayushk.jobstream.runtime.RedisClientFactory;
@@ -188,7 +190,10 @@ public final class CliContext implements AutoCloseable {
                             serializer
                     );
 
-            queueCoordinator = new QueueCoordinatorImp(submissionStore, jobMetrics);
+            DelayedJobSubmissionStore delayedSubmissionStore =
+                    new RedisDelayedJobSubmissionStore(created, serializer);
+
+            queueCoordinator = new QueueCoordinatorImp(submissionStore, delayedSubmissionStore, jobMetrics);
             jobQueue = new RedisJobQueue(created);
             workerRegistry = new RedisWorkerRegistry(
                     created,

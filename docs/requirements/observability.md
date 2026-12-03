@@ -10,7 +10,7 @@ Counters are process-local, thread-safe, monotonic during one process lifetime, 
 
 | Metric | Increment condition | Semantics |
 |---|---|---|
-| `jobs_submitted_total` | Successful `QueueCoordinator.submit` returns its committed snapshot | Immediate submissions only; failed/conflicted submissions do not count. |
+| `jobs_submitted_total` | Successful immediate `QueueCoordinator.submit` or positive-delay `QueueCoordinator.submitDelayed` returns its committed snapshot | Each successful durable creation counts once; failed/conflicted submissions do not count. Re-enqueue and delayed poller release do not count as submissions. |
 | `jobs_completed_total` | Worker successfully persists `COMPLETED` | Successfully completed Jobs. |
 | `jobs_failed_total` | Worker successfully persists `FAILED` after an execution attempt | Counts failed attempts, including retryable attempts; not terminally failed unique Jobs. |
 | `jobs_retried_total` | Worker successfully persists `RETRYING` after choosing another attempt | Counts retry decisions once; later queue requeue does not add another retry. |
