@@ -1,12 +1,12 @@
 # ADR-017: Container and Management API Security Boundary
 
-- **Status:** Accepted; API bearer authentication implemented in Phase 10 Step 7. Container deployment remains planned.
+- **Status:** Accepted and implemented for the local Docker Compose deployment in Step 8; API bearer authentication and container smoke tests are verified. Target-environment release validation remains operational work.
 - **Date:** 2026-12-04
 - **Deciders:** JobStream maintainers
 
 ## Context
 
-The operator API binds to loopback by default. Phase 10 adds an optional bearer-token gate and permits non-loopback binding only when a token is configured and the operator also opts in explicitly. Container deployment remains planned. Exposing management routes or Redis beyond trusted network boundaries would create an administrative security risk.
+The operator API binds to loopback by default. Phase 10 adds an optional bearer-token gate and permits non-loopback binding only when a token is configured and the operator also opts in explicitly. Step 8 adds a container topology verified through local Docker build, Compose validation, and Redis/API/Scheduler/provider-backed Worker smoke tests. Exposing management routes or Redis beyond trusted network boundaries would create an administrative security risk.
 
 ## Decision
 
@@ -32,4 +32,4 @@ Bearer authentication does not make unrestricted public exposure safe by itself.
 
 ## Implementation notes
 
-Phase 10 Step 7 implements environment/file token loading, mutual-exclusion and value validation, digest-only configuration representation, centralized route checks, sanitized 401 responses with `WWW-Authenticate`, and the remote-binding gate. Readiness requires a token when one is configured; liveness does not. Container topology, TLS termination, rate limiting, and proxy identity handling remain unimplemented.
+Phase 10 Step 7 implements environment/file token loading, mutual-exclusion and value validation, digest-only configuration representation, centralized route checks, sanitized 401 responses with `WWW-Authenticate`, and the remote-binding gate. Readiness requires a token when one is configured; liveness does not. Step 8 adds pinned multi-stage image and Compose files with private Redis networking, AOF volume, file-backed local secrets, and an opt-in plugin-dependent Worker. The local container smoke test passed, including Worker completion using a test-only provider and persistence across Redis container recreation. TLS termination, rate limiting, and proxy identity handling remain unimplemented; local tests do not certify an operator's deployment.

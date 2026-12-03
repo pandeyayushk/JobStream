@@ -1,0 +1,162 @@
+name: jobstream
+
+services:
+  redis:
+    image: redis:8.10.3-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "yes", "--appendfsync", "everysec", "--aclfile", "/run/secrets/redis_acl"]
+    secrets:
+      - redis_password
+      - redis_acl
+    volumes:
+      - redis_data:/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/secrets/redis_password)\" redis-cli --user default ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+
+  api:
+    image: jobstream:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["api", "--allow-remote"]
+    environment:
+      JOBSTREAM_REDIS_HOST: redis
+      JOBSTREAM_REDIS_PORT: "6379"
+      JOBSTREAM_REDIS_PASSWORD_FILE: /run/secrets/redis_password
+      JOBSTREAM_API_BIND_ADDRESS: 0.0.0.0
+      JOBSTREAM_API_PORT: "8080"
+      JOBSTREAM_API_AUTH_TOKEN_FILE: /run/secrets/api_token
+    secrets:
+      - redis_password
+      - api_token
+    depends_on:
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${JOBSTREAM_PUBLISHED_API_PORT:-8080}:8080"
+    networks:
+      - backend
+      - api_ingress
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health/live"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+    stop_grace_period: 30s
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  scheduler:
+    image: jobstream:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["scheduler"]
+    environment:
+      JOBSTREAM_REDIS_HOST: redis
+      JOBSTREAM_REDIS_PORT: "6379"
+      JOBSTREAM_REDIS_PASSWORD_FILE: /run/secrets/redis_password
+    secrets:
+      - redis_password
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "kill -0 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    stop_grace_period: 6m
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  worker:
+    image: jobstream:local
+    profiles: ["worker"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["worker", "run"]
+    environment:
+      JOBSTREAM_REDIS_HOST: redis
+      JOBSTREAM_REDIS_PORT: "6379"
+      JOBSTREAM_REDIS_PASSWORD_FILE: /run/secrets/redis_password
+      JOBSTREAM_WORKER_QUEUE: ${JOBSTREAM_WORKER_QUEUE:-default}
+      JOBSTREAM_WORKER_CONCURRENCY: ${JOBSTREAM_WORKER_CONCURRENCY:-4}
+      JOBSTREAM_WORKER_SHUTDOWN_TIMEOUT_MS: ${JOBSTREAM_WORKER_SHUTDOWN_TIMEOUT_MS:-60000}
+    secrets:
+      - redis_password
+    volumes:
+      - type: bind
+        source: ./plugins
+        target: /opt/jobstream/plugins
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - backend
+      - worker_egress
+    healthcheck:
+      test: ["CMD-SHELL", "kill -0 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    stop_grace_period: 75s
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  backend:
+    internal: true
+  api_ingress:
+    driver: bridge
+  worker_egress:
+    driver: bridge
+
+volumes:
+  redis_data:
+
+secrets:
+  redis_password:
+    file: ./.secrets/redis_password
+  redis_acl:
+    file: ./.secrets/redis.acl
+  api_token:
+    file: ./.secrets/api_token

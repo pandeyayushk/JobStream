@@ -1,10 +1,10 @@
 # Phase 10 — Deployment & Production Hardening
 
-**Status: Steps 0–7 complete.** Container deployment and final release hardening remain planned. Phase 9 is complete. This document replaces the earlier Phase 10 proposal, whose combined `all` mode and general-purpose configuration framework do not match the current architecture or intended deployment boundary.
+**Status: Steps 0–8 complete.** The image build, Compose validation, and local Redis/API/Scheduler/Worker smoke test passed. Final release hardening remains planned. Phase 9 is complete. This document replaces the earlier Phase 10 proposal, whose combined `all` mode and general-purpose configuration framework do not match the current architecture or intended deployment boundary.
 
 ## 1. Goals and non-goals
 
-Phase 10 will make the existing API, Worker, and scheduler usable as separately operated processes, integrate Worker retry delays with durable scheduling, and provide a reproducible container deployment. It will add operator configuration and security controls without changing Phase 9 response contracts.
+Phase 10 makes the existing API, Worker, and scheduler usable as separately operated processes, integrates Worker retry delays with durable scheduling, and provides a reproducible container deployment. It adds operator configuration and security controls without changing Phase 9 response contracts. Final release hardening remains.
 
 This is an operator-oriented system, not a claim of exactly-once execution. Redis coordinates durable Job state and references. A job executor can perform arbitrary external side effects; after a crash those effects cannot in general be distinguished from an uncommitted attempt. The design therefore targets recoverable, at-least-once execution after introducing explicit claims and recovery, with idempotent handlers still required for side effects that may be repeated.
 
@@ -21,6 +21,7 @@ Out of scope for this phase: a mandatory combined `all` process, Kubernetes/Helm
 | Jobs and queue | Immutable Job records are authoritative; writes use revision CAS. Queue submission and poller release atomically update Job/indexes and priority membership. Worker claim atomically removes ready membership, persists PROCESSING and records a fenced lease. | Legacy reconciliation is an operator runbook; no automatic migration command is included. |
 | Scheduler | `jobstream scheduler` composes `RedisJobScheduler` and `RedisSchedulerPoller`; it performs bounded delayed release and expired-claim recovery serially, with fixed delay after successful polls and bounded exponential jittered backoff after Redis failures. | Multi-instance performance still needs operational monitoring. |
 | Worker | `jobstream worker run` composes a claim-aware Worker with explicit ServiceLoader executor registrations, independent bounded heartbeat and lease-renewal executors, token-fenced outcomes, and per-process bounded concurrency. | External side effects remain at-least-once and may repeat after lease expiry; handlers must account for retries and duplicates. |
+| Container deployment (Step 8) | Root `Dockerfile`, `.dockerignore`, and `compose.yaml` define a pinned Java 21 multi-stage image, isolated API/scheduler/Worker services, Redis AOF volume/ACL, file-backed secrets, health checks, and plugin classpath mount. | Local container smoke tests passed, including provider-backed Worker execution and Redis recreation persistence. Release supply-chain scanning, managed secret storage, backups, and deployment-specific validation remain operator/release work. |
 | Retry and DLQ | Retry/backoff is committed atomically with RETRYING, scheduledAt, and scheduler indexes under verified claim ownership; terminal failure commits DEAD and DLQ membership atomically. | Retry policy identity/version is not persisted across rolling deployments. |
 | Metrics | Five process-local counters and Redis-backed API gauges. | Counters are process-local; API cannot aggregate Worker process counters. |
 
@@ -242,7 +243,7 @@ flowchart TD
 | 5 | Worker process runtime | **Complete.** `worker run`, ServiceLoader executor composition, selected queue/concurrency, heartbeats and isolated lease renewals, global bounded shutdown, multi-Worker claim competition and lease-expiry tests. |
 | 6 | CLI priority and delayed submission | **Complete.** `--priority` and `--delay-ms` preserve existing commands; delayed Job creation atomically writes the PENDING record and scheduler indexes; immediate submission remains on the existing atomic queue path. |
 | 7 | API authentication and remote hardening | **Complete.** Environment/file bearer token, constant-time digest comparison, protected management/readiness routes, public liveness, remote-binding gate, and authentication tests. TLS termination, proxy restrictions, and rate limiting are not implemented by JobStream. |
-| 8 | Docker and Compose | Non-root multi-stage image, private Redis network/volume, API/Worker/scheduler services, health semantics, secrets, stop grace, smoke test. |
+| 8 | Docker and Compose | **Complete.** Java 21 image build, Compose resolution, authenticated Redis, API auth/health, scheduler delayed release, plugin-backed Worker completion, SIGTERM shutdown, and Redis data persistence across container recreation were verified locally. This is a smoke test, not a production deployment certification. |
 | 9 | Final integration | Failure injection, clean Java 21 build/tests, packaged CLI/API/runtime smoke tests, dependency/security review, docs and recovery procedures. |
 
 Step 3 extends the scheduler runtime with bounded expired-claim recovery and changes the Redis-backed Worker path to claims. Step 3 was intentionally ahead of Step 5 so the production runtime uses the fenced protocol. Step 4's atomic disposition is included and tested with Step 3. Step 6 adds an atomic first-persist operation for CLI delayed submissions; the existing `RedisJobScheduler.schedule` remains for already persisted Jobs and retry disposition. Authentication must precede the Compose milestone that allows proxy-facing remote access.
@@ -271,14 +272,16 @@ The Phase 10 decisions are:
 
 ## 14. Test and operational verification strategy
 
+The current Step 8 Compose files are documented in [Docker Compose deployment](../../deployment/docker-compose.md). They pin `maven:3.9.14-eclipse-temurin-21`, `eclipse-temurin:21.0.13.1_2-jre-alpine-3.23`, and `redis:8.10.3-alpine`. These version tags must be deliberately reviewed and updated; the application image packages the existing shaded JAR and mounts application executor JARs at runtime rather than embedding them.
+
 - Unit tests for config precedence, defaults, invalid ranges, secret redaction and file permissions/reading behavior.
 - Real Redis integration tests with unique keys for atomic claim, lease renewal, stale fencing, expired-claim recovery, retry scheduling, terminal DLQ transition, scheduler restart and multiple pollers. Never use `FLUSHDB`.
 - Deterministic concurrency tests using latches/hooks rather than sleeps for CAS/crash interleavings; Clock injection for poll/backoff timing.
 - Fault injection around every Redis boundary: fail before script, return CAS conflict, disconnect after request, and restart process with durable Redis state. Verify idempotent retry of ambiguous outcomes by reading authoritative Job state/token before another mutation.
 - Worker tests for cooperative and interrupt-ignoring executors, shutdown deadline, queue selection, process restart, multiple replicas, and at-least-once duplicate side-effect documentation.
 - API tests for authentication on every management route, health access policy, sanitized failures, remote binding opt-in and unchanged Phase 9 response contracts.
-- Container tests: build non-root image, run Compose with Redis volume, verify service health semantics, submit and execute a job, exercise retry/restart, test SIGTERM with a long job, and confirm no credentials in logs/image/history.
-- Release checks: JDK 21 `mvn clean verify`/package, packaged CLI/runtime help, dependency tree, `git diff --check`, image vulnerability scan, and documented restore drill. Record unavailable Docker/Redis checks explicitly rather than assuming success.
+- Local Step 8 container smoke tests passed: non-root image, Redis volume and authenticated PING, API auth/health, delayed scheduler release, provider-backed Worker completion, SIGTERM shutdown, and Redis data persistence across recreation. This does not replace image vulnerability scanning, backup/restore drills, or validation in the target deployment environment.
+- Remaining release checks: JDK 21 `mvn clean verify`/package, packaged CLI/runtime help, dependency tree, `git diff --check`, image vulnerability scan, and documented restore drill. Record any unavailable checks explicitly rather than assuming success.
 
 ## 15. Explicitly deferred beyond this design
 

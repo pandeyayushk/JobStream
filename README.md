@@ -10,7 +10,7 @@ The project is being built incrementally, phase by phase, with thorough document
 
 ## Current Status
 
-**Phase 10 — Deployment & Production Hardening (Steps 0–7 complete; in progress)**
+**Phase 10 — Deployment & Production Hardening (Steps 0–8 complete; final release hardening remains)**
 
 - Java 21 and Maven project: `io.github.pandeyayushk:jobstream:1.0-SNAPSHOT`
 - Domain model: `JobId`, `JobStatus`, `Payload`, and `Job`
@@ -34,18 +34,17 @@ The project is being built incrementally, phase by phase, with thorough document
 - Phase 10 runtime configuration, independently runnable scheduler and Worker processes, fenced claims, and bounded shutdown
 - CLI priority and delayed submission through atomic persistence and the durable scheduler
 - Optional bearer authentication for API management/readiness routes, with loopback compatibility when no token is configured
+- Docker Compose deployment with persistent authenticated Redis, an authenticated API, an independent scheduler, and an opt-in plugin-dependent Worker
 
 Phase 9 is complete. Its counters are process-local and do not aggregate across separate API and Worker processes. The API runs on loopback by default; when a token is configured, management and readiness routes require bearer authentication while liveness remains open. Loopback without a token remains available for local development.
 
 The following integrations and capabilities remain deferred:
 
-- Worker retry integration with `RedisJobScheduler`.
-- Docker deployment and orchestration.
 - TLS termination inside JobStream, API rate limiting, and trusted-proxy identity handling.
 - Cluster-wide metrics and Prometheus exposition.
 - Application-specific job executors and workload integrations.
 
-Container deployment and final release hardening remain planned. The project is not presented as production-ready.
+The production Worker still requires an application-owned executor provider. The project is not presented as production-ready.
 
 ## Technology Stack
 
@@ -143,7 +142,8 @@ JobStream uses a structured documentation system to guide development:
 - [Phase 7 CLI](docs/versions/v7-cli/README.md) - Implemented Picocli operational commands
 - [Phase 8 Scheduling & Priority](docs/versions/v8-scheduling-and-priority/README.md) - Implemented priority queue and durable scheduler infrastructure, with integrations still deferred
 - [Phase 9 Observability & HTTP API](docs/versions/v9-observability-and-http-api/README.md) - Complete; runnable management API and metrics
-- [Phase 10 Deployment & Production Hardening](docs/versions/v10-deployment-and-hardening/README.md) - Steps 0–7 complete; container deployment and final hardening planned
+- [Phase 10 Deployment & Production Hardening](docs/versions/v10-deployment-and-hardening/README.md) - Steps 0–8 complete; final release hardening remains
+- [Docker Compose deployment](docs/deployment/docker-compose.md) - Verified local container topology, secret provisioning, health checks, and operations
 - [ADR Index](docs/decisions/README.md) - Architecture decision records
 
 ## Development Roadmap
@@ -152,9 +152,9 @@ JobStream uses a structured documentation system to guide development:
 |---|---|---|
 | 0–8 | Existing completed phases | Complete |
 | 9 | Observability & HTTP API | Complete |
-| 10 | Deployment & Production Hardening | Planned |
+| 10 | Deployment & Production Hardening | In progress |
 
-Phase 8's Worker retry integration, CLI scheduling flags, and production scheduler-poller bootstrap remain deferred, along with the other items listed under Current Status. Each phase has a guide in `docs/versions/`; completed guides describe the implemented scope and deferred integrations.
+Phase 8 durable retry is integrated into the Worker claim path, and CLI priority/delayed submission plus scheduler runtime are implemented. The Docker Compose deployment has passed local container smoke tests. The project still needs application-specific executor providers and final release hardening; each phase guide describes implemented scope and deferred integrations.
 
 ## Development Philosophy
 

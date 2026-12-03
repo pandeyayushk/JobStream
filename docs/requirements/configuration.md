@@ -31,6 +31,10 @@ The API listener defaults to `127.0.0.1:8080`. `api --bind-address <address>` an
 
 Properties/YAML loading, database selection, and a centralized configuration loader are not implemented. Worker and retry runtime configuration are not part of the API command because no production Worker runtime is composed.
 
+## Local Compose secrets
+
+The root `compose.yaml` uses local file-backed secrets under the ignored `.secrets/` directory. `redis_password` and `redis.acl` must contain the same Redis password; `api_token` is independent. The application consumes password/token files via the existing `JOBSTREAM_REDIS_PASSWORD_FILE` and `JOBSTREAM_API_AUTH_TOKEN_FILE` settings. Compose grants each mounted file only to services that need it, but local file-backed Compose secrets are bind mounts rather than encrypted storage. Apply host filesystem ACLs and use a managed secret facility on shared or production hosts. See [Docker Compose deployment](../deployment/docker-compose.md) for PowerShell and POSIX provisioning instructions.
+
 ## Dependencies
 - Core System
 
