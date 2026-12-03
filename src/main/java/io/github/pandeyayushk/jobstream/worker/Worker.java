@@ -22,6 +22,8 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.function.IntFunction;
+import java.util.function.Supplier;
 
 public class Worker {
 
@@ -36,12 +38,15 @@ public class Worker {
     private final DeadLetterQueue deadLetterQueue;
     private final JobMetrics metrics;
     private final JobClaimStore claimStore;
+    private final Supplier<ScheduledExecutorService> heartbeatExecutorFactory;
+    private final IntFunction<ScheduledExecutorService> claimRenewalExecutorFactory;
 
     private volatile WorkerStatus status;
 
     private ExecutorService processingExecutor;
     private ExecutorService acquisitionExecutor;
     private ScheduledExecutorService heartbeatExecutor;
+    private ScheduledExecutorService claimRenewalExecutor;
     private ScheduledExecutorService retryExecutor;
 
     private Semaphore processingPermits;
@@ -91,6 +96,25 @@ public class Worker {
             JobMetrics metrics,
             JobClaimStore claimStore
     ) {
+        this(workerId, queue, jobRepository, workerRegistry, executorRegistry, retryPolicy, deadLetterQueue,
+                config, metrics, claimStore, Executors::newSingleThreadScheduledExecutor,
+                Executors::newScheduledThreadPool);
+    }
+
+    Worker(
+            WorkerId workerId,
+            JobQueue queue,
+            JobRepository jobRepository,
+            WorkerRegistry workerRegistry,
+            ExecutorRegistry executorRegistry,
+            RetryPolicy retryPolicy,
+            DeadLetterQueue deadLetterQueue,
+            WorkerConfig config,
+            JobMetrics metrics,
+            JobClaimStore claimStore,
+            Supplier<ScheduledExecutorService> heartbeatExecutorFactory,
+            IntFunction<ScheduledExecutorService> claimRenewalExecutorFactory
+    ) {
         this.workerId = Objects.requireNonNull(
                 workerId,
                 "WorkerId cannot be null"
@@ -132,6 +156,8 @@ public class Worker {
         );
         this.metrics = Objects.requireNonNull(metrics, "JobMetrics cannot be null");
         this.claimStore = claimStore;
+        this.heartbeatExecutorFactory = Objects.requireNonNull(heartbeatExecutorFactory);
+        this.claimRenewalExecutorFactory = Objects.requireNonNull(claimRenewalExecutorFactory);
 
         this.status = WorkerStatus.STOPPED;
     }
@@ -168,8 +194,14 @@ public class Worker {
             acquisitionExecutor =
                     Executors.newSingleThreadExecutor();
 
-            heartbeatExecutor =
-                    Executors.newSingleThreadScheduledExecutor();
+            heartbeatExecutor = Objects.requireNonNull(heartbeatExecutorFactory.get());
+
+            if (claimStore != null) {
+                // Renewals are isolated from registry heartbeats and have a fixed thread bound
+                // equal to maximum simultaneous claims.
+                claimRenewalExecutor = Objects.requireNonNull(
+                        claimRenewalExecutorFactory.apply(config.concurrency()));
+            }
 
             retryExecutor =
                     Executors.newScheduledThreadPool(
@@ -288,9 +320,8 @@ public class Worker {
             }
         }
 
-        if (heartbeatExecutor != null) {
-            heartbeatExecutor.shutdownNow();
-        }
+        stopScheduledExecutor(heartbeatExecutor);
+        stopScheduledExecutor(claimRenewalExecutor);
 
         try {
             workerRegistry.deregister(workerId);
@@ -426,7 +457,7 @@ public class Worker {
                 new java.util.concurrent.atomic.AtomicReference<>();
         java.util.concurrent.ScheduledFuture<?> renewal = null;
         try {
-            renewal = heartbeatExecutor.scheduleAtFixedRate(() -> {
+            renewal = claimRenewalExecutor.scheduleAtFixedRate(() -> {
                 try {
                     if (!claimStore.renew(claim, config.claimLease())) {
                         ownershipLost.set(true);
@@ -451,12 +482,14 @@ public class Worker {
                 failure = new IllegalStateException("No executor registered for job type: " + processing.type());
             } else {
                 try { result = executor.execute(processing); }
-                catch (Throwable thrown) { failure = thrown; }
+                catch (Error fatal) { throw fatal; }
+                catch (RuntimeException thrown) { failure = thrown; }
                 if (failure == null && result == null) failure = new IllegalStateException("Executor returned null ExecutionResult");
                 if (failure == null && !result.isSuccess()) {
                     ExecutionResult failedResult = result;
                     failure = failedResult.getErrorCause().orElseGet(() ->
                             new IllegalStateException(failedResult.getErrorMessage().orElse("Job execution failed")));
+                    if (failure instanceof Error fatal) throw fatal;
                 }
             }
             if (ownershipLost.get()) return;
@@ -839,9 +872,8 @@ public class Worker {
             retryExecutor.shutdownNow();
         }
 
-        if (heartbeatExecutor != null) {
-            heartbeatExecutor.shutdownNow();
-        }
+        stopScheduledExecutor(heartbeatExecutor);
+        stopScheduledExecutor(claimRenewalExecutor);
 
         try {
             workerRegistry.deregister(workerId);
@@ -849,6 +881,16 @@ public class Worker {
             /*
              * Best-effort cleanup.
              */
+        }
+    }
+
+    private void stopScheduledExecutor(ScheduledExecutorService executor) {
+        if (executor == null) return;
+        executor.shutdownNow();
+        try {
+            executor.awaitTermination(config.shutdownTimeout().toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 }
