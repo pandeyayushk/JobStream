@@ -151,7 +151,7 @@ Keep the existing `RedisConfig` and `ApiConfig`; add narrowly scoped immutable r
 
 ### Step 1 implementation status
 
-The following configuration and lifecycle foundation is implemented. The keys listed here are the actual names; the authentication token and logging-level rows above remain future design items and are not loaded by this step.
+The table above records the original design inputs. Its proposed spellings and limits are not the runtime contract. The following table lists actual configuration; API authentication was implemented in Step 7, while logging-level configuration remains unimplemented.
 
 | Setting | CLI option | Environment key | Default | Validation |
 |---|---|---|---|---|
@@ -167,7 +167,7 @@ The following configuration and lifecycle foundation is implemented. The keys li
 | API bearer token file | None | `JOBSTREAM_API_AUTH_TOKEN_FILE` | Unset | Readable regular UTF-8 file, nonempty; one final line ending is removed |
 | Worker queue | `--worker-queue` | `JOBSTREAM_WORKER_QUEUE` | `default` | Nonblank |
 | Worker concurrency | `--worker-concurrency` | `JOBSTREAM_WORKER_CONCURRENCY` | `4` | 1–256 |
-| Worker shutdown timeout | `--worker-shutdown-timeout-ms` | `JOBSTREAM_WORKER_SHUTDOWN_TIMEOUT_MS` | `30000` ms | 1 ms–10 min |
+| Worker shutdown timeout | `worker run --shutdown-timeout-ms` | `JOBSTREAM_WORKER_SHUTDOWN_TIMEOUT_MS` | `30000` ms | 1 ms–10 min |
 | Scheduler poll interval | `scheduler --poll-interval-ms` or root `--scheduler-poll-interval-ms` | `JOBSTREAM_SCHEDULER_POLL_INTERVAL_MS` | `250` ms | 1 ms–5 min |
 | Scheduler batch size | `scheduler --batch-size` or root `--scheduler-batch-size` | `JOBSTREAM_SCHEDULER_BATCH_SIZE` | `100` | 1–10000 |
 

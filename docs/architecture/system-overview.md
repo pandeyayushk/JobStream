@@ -1,70 +1,56 @@
 # System Overview
 
-JobStream is a Java 21 Redis-backed job queue. Phase 8 priority and durable scheduling infrastructure and Phase 9 observability/API integration are implemented. Phase 9 provides a runnable `jobstream api` command, management routes, metrics, and startup queue-registry backfill. Worker retry integration, CLI priority/delay flags, production Worker and scheduler-poller runtimes, and deployment controls remain future work.
+JobStream is a Java 21 Redis-backed distributed job queue. The implementation includes numeric priority queues, durable delayed scheduling, fenced Worker claims and retries, an optional authenticated HTTP API, independent process runtimes, and a Docker Compose deployment. Phase 10 Steps 0–9 are committed; the release gate remains **PARTIALLY VERIFIED**. See the [Phase 10 guide](../versions/v10-deployment-and-hardening/README.md) for verified and outstanding checks.
 
 ## Implemented subsystems
 
-1. **Domain (`job`, `payload`)** — immutable Jobs, lifecycle states, priority, scheduled timestamp, retry data, and payload.
-2. **Serialization and persistence** — Jackson serialization, authoritative Job records, status indexes, and revision-based optimistic concurrency.
-3. **Queue and submission (`queue`)** — named Redis priority Sorted Sets, FIFO tie-breaking for equal priorities, Redis Set queue registry, legacy active List migration/backfill, atomic submission, and JobId-only queue operations.
-4. **Scheduling (`schedule`)** — durable JobId schedule indexes, destination routing, and bounded atomic release to priority queues.
-5. **Worker and execution (`worker`, `executor`)** — queue acquisition, registered execution, lifecycle, heartbeat, and bounded processing.
-6. **Retry and failure (`retry`)** — retry policy, existing in-memory Worker retry delays, Redis DLQ, and manual requeue.
-7. **CLI (`cli`)** — operator commands for job submission/inspection and `api`, which starts the embedded management server. CLI submission has no delay or priority flags.
-8. **HTTP API (`api`)** — JDK HTTP server with bounded executor, health routes, job/queue/worker/DLQ management, and JSON metrics. Liveness is Redis-independent; readiness PING uses the configured credentials.
+1. **Domain and payload** — immutable Jobs, lifecycle states, numeric priority, optional schedule time, retry data, and structured payload.
+2. **Persistence** — authoritative serialized Job records, revision-based compare-and-set writes, and status indexes.
+3. **Queue and submission** — Redis priority Sorted Sets, FIFO tie-breaking, membership protection, queue registry/backfill, and atomic submission.
+4. **Scheduling** — JobId-only delayed indexes, destination routing, bounded atomic release, persistent candidate cursor, and expired-claim recovery.
+5. **Worker and executor** — ServiceLoader executor providers, fenced claims and leases, concurrent execution, heartbeats, durable retry disposition, and terminal DLQ disposition.
+6. **CLI** — immediate/delayed and priority submission, status/queue/DLQ inspection, `worker list`, `worker run`, `scheduler`, and `api` commands.
+7. **HTTP API** — JDK `HttpServer`, health, management endpoints, and JSON metrics. Authentication and remote-binding requirements are described in [HTTP API requirements](../requirements/http-api.md).
+8. **Deployment** — separate API, Scheduler, Worker and Redis Compose services. Worker is opt-in and requires an application executor plugin.
 
-## Architecture flows
+## Data and process flow
 
-The persisted Job record remains authoritative. Queue and scheduler structures contain references and routing data; they do not contain competing serialized Job copies.
+The serialized Job record is authoritative. Active queues and scheduler indexes store JobId references plus ordering or routing metadata.
 
 ### Immediate submission and execution
 
 ```text
-Job (PENDING)
-  -> QueueCoordinator.submit
-  -> revision-aware RedisJobSubmissionStore Lua script
-       -> authoritative Job record (QUEUED, incremented revision)
-       -> status indexes
-       -> named priority queue ZSET + membership Hash
-  -> Worker acquires JobId through JobQueue
-  -> JobRepository loads authoritative Job
-  -> Worker persists PROCESSING and executes
+CLI or HTTP API
+  -> QueueCoordinator
+  -> revision-aware atomic submission
+  -> authoritative Job (QUEUED) + status indexes + priority queue reference
+  -> Worker atomically claims JobId with source queue and fencing token
+  -> Worker loads authoritative Job and invokes provider for its type
+  -> token-validated completion, durable retry scheduling, or terminal DLQ disposition
 ```
 
-The priority queue score is negative numeric priority. A fixed-width Redis Stream ID in each member provides FIFO ordering among equal priorities. The membership Hash prevents duplicate JobId entries. The submission operation returns the persisted queued Job snapshot, including its incremented revision.
-
-### Durable scheduling and release
+### Delayed submission and release
 
 ```text
-JobScheduler
-  -> delayed Sorted Set (JobId, epoch-millisecond due score)
-  -> target Hash (JobId, queue name)
+CLI delayed submit
+  -> authoritative Job (PENDING) + delayed ZSET + destination Hash
   -> SchedulerPoller.pollOnce(batchSize)
-  -> per-Job atomic release script
-       -> authoritative Job status/revision + status indexes
-       -> remove delayed ZSET and target Hash entries
-       -> insert JobId in target priority queue + membership Hash
-  -> Worker acquires JobId and loads the authoritative Job
+  -> per-Job atomic release to destination priority queue
+  -> Worker claim and execution
 ```
 
-API startup uses `CliContext` to create the authoritative Job repository, submission coordinator, queue/worker registries, DLQ, and shared process-local metrics. The same Redis configuration (including optional `JOBSTREAM_REDIS_PASSWORD`) is passed to the application client and readiness check. Legacy queue backfill runs before the HTTP listener starts. The API binds to loopback by default. Optional bearer authentication uses `JOBSTREAM_API_AUTH_TOKEN` or `JOBSTREAM_API_AUTH_TOKEN_FILE`; non-loopback binding requires both a configured token and explicit `--allow-remote`, plus a trusted authenticated TLS proxy or equivalent network controls. Liveness remains unauthenticated; readiness and management routes require a bearer token when configured. With no token, only loopback binding is permitted and existing local-development behavior remains available.
+Higher numeric priority runs first. Equal priorities preserve FIFO submission order. Scheduler release uses the authoritative Job priority and does not store serialized Jobs in queue/scheduler indexes.
 
-API counters are process-local. The API command does not start a Worker, so a separately deployed Worker process has its own metrics and those counters are not reflected by this API's `/metrics`. `Worker` supports explicit metrics injection for a future runtime composition.
+## Process ownership
 
-Scheduler indexes store JobIds and queue names only. The full scheduled `Instant` and other Job fields remain in the authoritative Job record. The poller uses an injected Clock and persistent rotating cursor. Its Lua release operation coordinates Job compare-and-set, lifecycle/status-index changes, scheduler cleanup, and queue membership atomically for each Job. Polling does not execute Jobs and is not automatically started by production bootstrap code.
+API, Scheduler, and Worker are independent processes. Each owns one application Redis client; their repositories and services borrow it. Each process has its own process-local counters, so API metrics do not aggregate Worker counters. The API does not start Scheduler or Worker. Scheduler releases delayed/retry Jobs and performs bounded expired-claim recovery; Worker executes Jobs for its configured queue and registered types.
 
-## Revision concurrency
+The API binds to loopback by default. Configured bearer authentication protects management/readiness endpoints; remote bind additionally requires explicit opt-in and authentication. Production remote access requires a trusted authenticated TLS proxy or equivalent network controls. Redis must remain private.
 
-New Jobs have revision zero. Legacy serialized records without a revision are read as revision zero. Job writers compare revisions atomically and reject stale snapshots. Repository save and queue submission return their persisted snapshots; scheduler and dead-letter operations also preserve newer fields by checking the current record before writing. This protects priority, scheduledAt, retry fields, payload, metadata, and status from stale overwrites.
+## Delivery and recovery
 
-## Retry boundary
+Claims bind source queue identity to unique fencing tokens. Renewal and disposition validate ownership; recovery invalidates expired tokens atomically. Retries preserve priority and derive the target queue from the verified claim. This gives at-least-once execution after ambiguous crashes, not exactly-once external effects. Application executors should make side effects idempotent where needed.
 
-The production Worker uses a fenced claim record. On retry, one token-validated Redis operation persists `RETRYING` and its due time/destination in the existing scheduler indexes; the Scheduler releases it later. Terminal DLQ disposition is also atomic with the Job update. A legacy Worker constructor without a claim store retains the older process-local retry timer, but production `worker run` does not use it. External executor effects remain at-least-once across ambiguous crashes.
+## Limitations and release status
 
-## Phase 8 deferred integrations
-
-1. Connecting Worker retry backoff to `RedisJobScheduler`.
-2. Adding delayed and priority submission flags to the CLI.
-3. Production runtime bootstrap and automatic poller lifecycle management.
-
-See [project structure](project-structure.md), [job lifecycle](job-lifecycle.md), the [Phase 8 guide](../versions/v8-scheduling-and-priority/README.md), [ADR-010](../decisions/ADR-010-numeric-priority-queue.md), and [ADR-011](../decisions/ADR-011-durable-job-scheduling.md).
+There is no production application-specific executor in this repository. A Worker requires a separately built provider plugin. Process-local metrics are not cluster-wide. The final release gate is **PARTIALLY VERIFIED**; see the Phase 10 guide for outstanding vulnerability, interruption, and application workload verification. The system is not declared production-ready.

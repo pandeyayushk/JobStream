@@ -6,7 +6,7 @@ This deployment runs the existing API, scheduler, and Worker as three independen
 
 The multi-stage `Dockerfile` builds the existing shaded executable with `maven:3.9.14-eclipse-temurin-21` and copies only `jobstream-1.0-SNAPSHOT.jar` into `eclipse-temurin:21.0.13.1_2-jre-alpine-3.23`. Both are version-pinned tags. The final image has no Maven or source tree, runs as UID/GID 10001, and launches the unchanged `JobStreamCli` main class directly. The classpath includes `/opt/jobstream/plugins/*` so application JARs can register `JobExecutorProvider` with Java `ServiceLoader`.
 
-The Docker build skips Maven tests because integration tests connect to Redis at `localhost:6379` and the image build has no test Redis. Run `mvn clean package` on the host/CI with the project's test Redis available before building the image. The build still runs Maven's package and Shade phases, including service descriptor merging.
+The Docker build skips Maven tests because integration tests require the explicitly configured dedicated disposable Redis identified by `JOBSTREAM_TEST_REDIS_URI`; the image build has no test Redis. Never run those tests against a development Redis on port 6379. Run `mvn clean package` on the host/CI with the dedicated test Redis configured before building the image. The build still runs Maven's package and Shade phases, including service descriptor merging.
 
 ## Secret files
 

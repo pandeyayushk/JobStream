@@ -1,84 +1,35 @@
 # Executor System Requirements
 
-## 1. Purpose
+## Purpose
 
-Defines the Phase 5 execution system as implemented. `Worker` resolves business executors by job type through `ExecutorRegistry`.
+Describe how application code executes persisted Job types in the production Worker runtime.
 
----
+## Executor contract
 
-## 2. Canonical Relationship: Decoupled Strategy Pattern
+`JobExecutor` has one method, `ExecutionResult execute(Job job)`. It receives the full immutable Job; use `job.id()`, `job.type()`, `job.payload()`, and `job.metadata()` to inspect it. `Payload` exposes typed optional accessors such as `getString(key)`, `getInt(key)`, `getBoolean(key)`, and `asMap()`.
 
-The dependency between worker and executor is strictly one-way:
+Return `ExecutionResult.success()` on success. Return `ExecutionResult.failure(String)` or `ExecutionResult.failure(Throwable)` to report a failed attempt. The production Worker applies retry policy and commits a fenced durable retry or terminal failure disposition.
+
+## Service provider discovery
+
+Application code implements `JobExecutorProvider.executors()`, returning `JobExecutorRegistration(jobType, executor)` mappings. Package the provider in an application/plugin JAR with this service descriptor:
+
+```text
+META-INF/services/io.github.pandeyayushk.jobstream.executor.JobExecutorProvider
 ```
-[ Worker ] ──> depends on ──> [ JobExecutor Abstraction ]
-                                        │
-                                        ▼
-                                 [ Job / Payload ]
-```
-- **Rule:** The `JobExecutor` abstraction knows **nothing** about `Worker`, threads, Redis, or queues.
-- An executor receives a `Job` (containing its `Payload`) and returns an `ExecutionResult`.
-- The `Worker` queries the `ExecutorRegistry` for the appropriate executor and invokes it.
 
----
+The descriptor contains the fully qualified provider class name. `WorkerProcessComposition` uses Java `ServiceLoader`, rejects missing/empty providers and duplicate job types, and does not install a placeholder executor. See [Creating executors](../guides/creating-executors.md) for a complete example and classpath commands.
 
-## 3. Functional Requirements
+## Concurrency and delivery
 
-### 3.1 JobExecutor Abstraction
-- Single-method interface or functional interface:
-  ```java
-  public interface JobExecutor {
-      ExecutionResult execute(Job job);
-  }
-  ```
-- Receives the full `Job` domain entity, providing direct access to `job.getPayload()`, `job.getId()`, and `job.getMetadata()`.
-- Must be thread-safe (stateless or safely thread-safe), as multiple worker threads may invoke the same executor instance concurrently.
+One executor instance may be invoked concurrently up to configured Worker concurrency. Implementations must be stateless or thread-safe. Worker claim fencing protects JobStream's persisted outcome from stale attempts; it cannot undo or deduplicate arbitrary external side effects. Lease expiry can cause at-least-once re-execution after an ambiguous crash. Use application idempotency keys or deduplication when duplicate effects are unsafe; exactly-once external execution is not guaranteed.
 
-### 3.2 Execution Result Model (`ExecutionResult`)
-- Value object representing the outcome of job execution:
-  - `ExecutionResult.success()`: Execution finished successfully.
-  - `ExecutionResult.failure(String reason)`: Execution encountered a business or operational failure.
-  - `ExecutionResult.failure(Throwable cause)`: Execution threw an unexpected exception.
-- Inspectable methods: `isSuccess()`, `getErrorMessage()`, `getErrorCause()`.
+Fatal JVM errors are not converted into ordinary retry/DLQ outcomes in the claim-aware execution path. The claim remains recoverable through lease expiry if execution terminates unexpectedly.
 
-### 3.3 Executor Registry / Factory (`ExecutorRegistry`)
-- Thread-safe registry mapping job type strings to `JobExecutor` instances:
-  - `void register(String jobType, JobExecutor executor)`
-  - `Optional<JobExecutor> get(String jobType)`
-  - `boolean hasExecutor(String jobType)`
-- Adheres to the **Open-Closed Principle (OCP)**: Adding new job types requires only registering a new `JobExecutor`, without altering worker loops or queue consumers.
+## Operational constraints
 
-### 3.4 Fault Containment & Error Boundary
-- Worker invokes `JobExecutor.execute(job)` inside a defensive try-catch block intercepting `Throwable`.
-- `Worker` catches any `Throwable` thrown by an executor, records its diagnostic, and persists the job as `FAILED`; the throwable is not converted to an `ExecutionResult`.
-- Unregistered job types fail fast with status `FAILED` and an error indicating missing executor registration.
-
----
-
-## 4. Non-Functional Requirements
-
-- Zero runtime overhead for executor dispatch (O(1) map lookup).
-- Zero memory leakage during execution.
-
----
-
-## 5. Design Decisions (Phase 5 Ownership)
-
-- **Registration Style:** Programmatic registration into `DefaultExecutorRegistry` vs classpath scanning. Programmatic is recommended for explicitness and testability.
-- **Result Model:** `ExecutionResult` object vs throwing exceptions. Returning a typed result gives finer control over failure reasons and retry classifications.
-
----
-
-## 6. Dependencies
-
-- Domain Model (Phase 1: `Job`, `Payload`, `JobId`, `JobStatus`)
-- Explicitly: **Zero dependency on Worker, Queue, or Redis**.
-
----
-
-## 7. Phase Ownership
-
-- **Phase 5 (Execution Engine):** Implements `JobExecutor`, `ExecutionResult`, `ExecutorRegistry`, and integrates production job-type dispatch at the worker execution boundary.
-- The registry stores executor instances directly. Implementations must be safe for concurrent invocation when worker concurrency is greater than one.
-- `DefaultExecutorRegistry` uses `ConcurrentHashMap`. Registration replaces any executor already registered for that job type. Null or blank job types and null executors are rejected.
-- Worker failure diagnostics are stored in immutable `Job` metadata under `failure.reason`; `Job.withMetadata(...)` returns a new `Job`.
-- Retry, timeout, dead-letter, and processing-job recovery behavior are outside Phase 5.
+- The repository does not include a production application-specific executor.
+- `worker run` fails clearly when no valid provider is available.
+- Plugins must be compiled against the runtime JobStream version and should not bundle duplicate core classes.
+- Do not place secrets in plugin JARs or log Job payloads unnecessarily.
+- `docker/test-executor` is a test fixture, not a production handler.

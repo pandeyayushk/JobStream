@@ -52,6 +52,6 @@ There is no cancellation endpoint. The lifecycle has no cancellation state, `Job
 ## Explicit exclusions
 
 - The HTTP job submission contract does not expose delayed or recurring scheduling fields. Phase 10 provides durable Worker retry disposition and a separately operated Scheduler process; these do not add delayed submission fields to the HTTP API.
-- No CLI priority/delay flags.
+- The CLI has priority and delayed-submission flags; those remain CLI-only and are not accepted by the HTTP submission contract.
 - No purge/delete DLQ endpoint, queue mutation endpoint, or fake cancellation operation.
 - No direct public exposure recommendation, TLS termination, rate limiting, Prometheus format, or latency claims.
