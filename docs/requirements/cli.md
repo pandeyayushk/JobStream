@@ -25,6 +25,10 @@ Configuration precedence is CLI option, then supported environment variable, the
 
 `worker list` is inspection; it is not replaced by `worker run`. API, Scheduler, and Worker are separate process lifetimes. The API does not start either runtime. Scheduler must run for delayed Jobs and durable retries to be released; a Worker must consume the selected queue and have a provider for the Job type.
 
+With no arguments, `JobStreamCli` starts a numbered interactive menu. It manages Scheduler and multiple shell-owned Worker runtimes in the background, and shuts down only those runtimes on shell exit. The submit wizard discovers provider registrations through `ServiceLoader`, prompts using optional input metadata, and falls back to raw JSON when metadata is absent. Existing one-line shortcuts (`submit`, `status`, `queue`, `workers`, `dlq`, `requeue`, `purge`, `help`, `clear`, `exit`) remain available.
+
+On Windows, `js.bat` resolves the repository JAR and `plugins\` paths relative to its own location. It builds a missing JAR with `mvn -DskipTests package`, avoids rebuilding an existing JAR, and accepts `--rebuild` as an explicit rebuild option. It uses an application-plus-plugins classpath and forwards ordinary Picocli arguments. `worker.bat` uses the same plugin classpath and build behavior for standalone Worker startup. A launcher build skips tests; it is not a substitute for test verification.
+
 ## Submission validation
 
 Job payloads are JSON objects. Negative delays and positive delays below one millisecond are rejected; zero is immediate. Numeric priority accepts Java `int` values, including negatives. Due times outside Redis's exact epoch-millisecond score range are rejected. HTTP submission retains its existing contract and does not accept CLI priority/delay options.

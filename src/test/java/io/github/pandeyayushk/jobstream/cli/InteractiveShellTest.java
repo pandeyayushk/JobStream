@@ -55,6 +55,10 @@ class InteractiveShellTest {
 
         String text = output.toString(StandardCharsets.UTF_8);
         assertTrue(text.contains("JOBSTREAM"));
+        assertTrue(text.contains("Connection: Connected"));
+        assertTrue(text.contains("1. Manage Services"));
+        assertTrue(text.contains("2. Submit a Job"));
+        assertTrue(text.contains("7. Configuration and Help"));
         assertTrue(text.contains("Connected to Redis at "
                 + io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.hostAndPort()));
         assertTrue(text.contains("submit <type> <json>"));

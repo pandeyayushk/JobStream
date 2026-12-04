@@ -36,16 +36,30 @@ package example;
 
 import io.github.pandeyayushk.jobstream.executor.JobExecutorProvider;
 import io.github.pandeyayushk.jobstream.executor.JobExecutorRegistration;
+import io.github.pandeyayushk.jobstream.executor.JobInputField;
+import io.github.pandeyayushk.jobstream.executor.JobInputType;
+import io.github.pandeyayushk.jobstream.executor.JobTypeDefinition;
 import java.util.Collection;
 import java.util.List;
 
 public final class ExampleExecutorProvider implements JobExecutorProvider {
     @Override
     public Collection<JobExecutorRegistration> executors() {
-        return List.of(new JobExecutorRegistration("example-task", new ExampleTaskExecutor()));
+        return List.of(new JobExecutorRegistration("example-task", new ExampleTaskExecutor(),
+                new JobTypeDefinition("example-task", "Example task", "Processes an example message", List.of(
+                        new JobInputField("message", "Message", JobInputType.TEXT, true,
+                                null, "Text to process"),
+                        JobInputField.choice("priorityClass", "Priority class", false,
+                                List.of("normal", "urgent"), "normal", "Application-level class"),
+                        new JobInputField("options", "Additional options", JobInputType.JSON, false,
+                                "{}", "Optional structured options")))));
     }
 }
 ```
+
+`JobTypeDefinition` declares the registered type, display name, description, and ordered input fields. `JobInputField` supports `TEXT`, `MULTILINE`, `NUMBER`, `BOOLEAN`, `CHOICE`, and `JSON`; each field has a payload key, display label, required flag, optional string default, help text, and choices for `CHOICE`. The wizard validates required values, numbers, booleans, choices, and JSON before constructing the payload. Existing two-argument `JobExecutorRegistration(jobType, executor)` remains supported and yields no form; the shell then uses raw JSON input.
+
+Metadata is prompt guidance, not a security boundary. Do not declare API keys, passwords, tokens, or other secrets as Job payload fields. Keep application secrets in environment variables or secret files.
 
 In the plugin JAR, add this UTF-8 file:
 
@@ -63,13 +77,14 @@ Package the provider class and its application dependencies into your plugin JAR
 
 ## Load a plugin
 
-For the repository's Windows workflow, place application plugin JARs in `plugins\` and run:
+For the repository's Windows workflow, place application plugin JARs in `plugins\` and run the menu or Worker launcher:
 
 ```powershell
+.\js.bat
 .\worker.bat --queue default --concurrency 4
 ```
 
-`worker.bat` puts the application JAR and `plugins\*` on the Java classpath, preserving `JobStreamCli` as the entry point. The general `js.bat` uses `java -jar`, so it does not load external plugin JARs.
+`js.bat` and `worker.bat` put the application JAR and `plugins\*` on the Java classpath, preserving `JobStreamCli` as the entry point. If the JAR is missing, either launcher builds it with `mvn -DskipTests package`; `--rebuild` forces a build before entering the menu or starting the Worker. The normal `js.bat` arguments are forwarded to Picocli, for example `.\js.bat job status JOB_ID` or `.\js.bat scheduler`.
 
 On POSIX systems, an equivalent launch is:
 
@@ -78,9 +93,9 @@ java -cp 'target/jobstream-1.0-SNAPSHOT.jar:plugins/*' \
   io.github.pandeyayushk.jobstream.cli.JobStreamCli worker run --queue default --concurrency 4
 ```
 
-Use `;` instead of `:` as the classpath separator on Windows. The executable shaded JAR retains the normal manifest entry point; the explicit classpath is needed only to add external providers.
+Use `;` instead of `:` as the classpath separator on Windows. The executable shaded JAR retains the normal manifest entry point; the explicit classpath adds external providers.
 
-The Worker fails startup when there is no provider, a provider returns no registrations, or types are registered more than once. Do not add a dummy production provider to bypass these checks. The `docker/test-executor` provider is a test-only fixture.
+The Worker fails startup when there is no provider, a provider returns no registrations, or types are registered more than once. The interactive shell remains available without providers and permits manual raw JSON submission, but such Jobs cannot execute until a matching provider is installed. Do not add a dummy production provider to bypass Worker checks. The `docker/test-executor` provider is a test-only fixture.
 
 ## Verify
 

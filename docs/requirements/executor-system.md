@@ -20,6 +20,8 @@ META-INF/services/io.github.pandeyayushk.jobstream.executor.JobExecutorProvider
 
 The descriptor contains the fully qualified provider class name. `WorkerProcessComposition` uses Java `ServiceLoader`, rejects missing/empty providers and duplicate job types, and does not install a placeholder executor. See [Creating executors](../guides/creating-executors.md) for a complete example and classpath commands.
 
+Registrations may include an optional `JobTypeDefinition` with a display name, description, and ordered `JobInputField` values for the interactive submit wizard. Field types are `TEXT`, `MULTILINE`, `NUMBER`, `BOOLEAN`, `CHOICE`, and `JSON`. The original two-argument registration constructor remains supported; providers without metadata continue to use raw JSON submission. Metadata is form guidance and must not contain secret settings.
+
 ## Concurrency and delivery
 
 One executor instance may be invoked concurrently up to configured Worker concurrency. Implementations must be stateless or thread-safe. Worker claim fencing protects JobStream's persisted outcome from stale attempts; it cannot undo or deduplicate arbitrary external side effects. Lease expiry can cause at-least-once re-execution after an ambiguous crash. Use application idempotency keys or deduplication when duplicate effects are unsafe; exactly-once external execution is not guaranteed.

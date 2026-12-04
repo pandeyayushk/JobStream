@@ -45,6 +45,8 @@ Higher numeric priority runs first. Equal priorities preserve FIFO submission or
 
 API, Scheduler, and Worker are independent processes. Each owns one application Redis client; their repositories and services borrow it. Each process has its own process-local counters, so API metrics do not aggregate Worker counters. The API does not start Scheduler or Worker. Scheduler releases delayed/retry Jobs and performs bounded expired-claim recovery; Worker executes Jobs for its configured queue and registered types.
 
+When started without arguments, the CLI presents a menu and can own Scheduler and multiple Worker runtimes in the background. Its guided submission catalog uses optional provider registration metadata, with raw JSON fallback when metadata is absent. This does not add application-specific Job types to the JobStream core or change direct Picocli commands.
+
 The API binds to loopback by default. Configured bearer authentication protects management/readiness endpoints; remote bind additionally requires explicit opt-in and authentication. Production remote access requires a trusted authenticated TLS proxy or equivalent network controls. Redis must remain private.
 
 ## Delivery and recovery

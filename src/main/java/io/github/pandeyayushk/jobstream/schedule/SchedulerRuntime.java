@@ -98,6 +98,15 @@ public final class SchedulerRuntime implements AutoCloseable {
         rethrowTerminationFailure();
     }
 
+    /** Returns whether the polling loop and owned composition cleanup have completed. */
+    public boolean isTerminated() {
+        return terminated.getCount() == 0;
+    }
+
+    public boolean isStopRequested() {
+        return stopRequested.get();
+    }
+
     @Override
     public void close() {
         requestStop();

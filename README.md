@@ -35,18 +35,29 @@ Redis is the shared persistence and coordination service. The Job record is auth
 
 ## Build and quick start
 
-`mvn clean package` runs Redis integration tests; set `JOBSTREAM_TEST_REDIS_URI` to a dedicated disposable loopback Redis on a non-default port first. See [Getting started](docs/guides/getting-started.md) for a Windows setup. Never run tests against an existing development Redis. To package without running tests, use `mvn -DskipTests package`; that is not test verification.
+On Windows, start the interactive menu with:
 
-```sh
-mvn clean package
-java -jar target/jobstream-1.0-SNAPSHOT.jar --help
-java -jar target/jobstream-1.0-SNAPSHOT.jar api --help
-java -jar target/jobstream-1.0-SNAPSHOT.jar api
+```powershell
+.\js.bat
 ```
 
-For local Job execution, first provide a plugin as described in [Creating executors](docs/guides/creating-executors.md). In separate terminals, run `java -jar target/jobstream-1.0-SNAPSHOT.jar scheduler` and start a Worker with a plugin on its classpath. The complete Windows workflow is in [Getting started](docs/guides/getting-started.md).
+If the executable JAR is missing, `js.bat` builds it with `mvn -DskipTests package`; an existing JAR is reused. Use `js.bat --rebuild` to explicitly rebuild and then open the menu. To rebuild and run a direct command, use `mvn -DskipTests package` followed by the command. `Java 21` and Maven 3.9+ must be on `PATH` when a build is required.
 
-When no command is supplied, the CLI enters its interactive shell. The packaged launcher `js.bat` supports CLI commands; use `worker.bat` on Windows to add application plugin JARs from `plugins\` to the Worker classpath.
+The menu can start/stop a Scheduler and multiple Workers, guide Job submission using any plugin-provided input definitions, inspect Jobs/queues/Workers, and manage the DLQ. Put application provider JARs in `plugins\`; `js.bat` and `worker.bat` include them on the ServiceLoader classpath. With no provider, raw Job submission remains available, but no Worker can execute an unregistered type.
+
+The full Windows flow, including a disposable Redis service, is in [Getting started](docs/guides/getting-started.md). `mvn clean package` runs Redis integration tests and requires `JOBSTREAM_TEST_REDIS_URI` pointing to a dedicated disposable loopback Redis on a non-default port first. Never run tests against an existing development Redis. To package without running tests, use `mvn -DskipTests package`; skipped tests are not verification.
+
+Direct commands remain available:
+
+```powershell
+.\js.bat job status JOB_ID
+.\js.bat scheduler
+.\js.bat api
+java -jar target/jobstream-1.0-SNAPSHOT.jar --help
+java -jar target/jobstream-1.0-SNAPSHOT.jar api --help
+```
+
+Use the `js.bat` classpath launcher when a command needs application plugins. `java -jar` is suitable for commands that do not need external provider JARs.
 
 ## Redis configuration
 

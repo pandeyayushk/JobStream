@@ -99,21 +99,31 @@ public final class WorkerProcessComposition implements AutoCloseable {
     }
 
     public static DefaultExecutorRegistry loadExecutorRegistry(ClassLoader loader) {
-        Objects.requireNonNull(loader, "ClassLoader cannot be null");
         DefaultExecutorRegistry registry = new DefaultExecutorRegistry();
+        for (JobExecutorRegistration registration : loadExecutorRegistrations(loader)) {
+            registry.register(registration.jobType(), registration.executor());
+        }
+        requireNonEmpty(registry);
+        return registry;
+    }
+
+    /** Discovers provider registrations for both Worker dispatch and optional CLI input forms. */
+    public static java.util.List<JobExecutorRegistration> loadExecutorRegistrations(ClassLoader loader) {
+        Objects.requireNonNull(loader, "ClassLoader cannot be null");
+        java.util.List<JobExecutorRegistration> registrations = new java.util.ArrayList<>();
         int providerCount = 0;
         try {
             for (JobExecutorProvider provider : ServiceLoader.load(JobExecutorProvider.class, loader)) {
                 providerCount++;
-                Collection<JobExecutorRegistration> registrations;
+                Collection<JobExecutorRegistration> providerRegistrations;
                 try {
-                    registrations = Objects.requireNonNull(provider.executors(), "Provider returned null registrations");
+                    providerRegistrations = Objects.requireNonNull(provider.executors(), "Provider returned null registrations");
                 } catch (RuntimeException providerFailure) {
                     throw new IllegalStateException("JobExecutorProvider failed to provide handlers", providerFailure);
                 }
-                for (JobExecutorRegistration registration : registrations) {
+                for (JobExecutorRegistration registration : providerRegistrations) {
                     Objects.requireNonNull(registration, "Provider returned a null handler registration");
-                    registry.register(registration.jobType(), registration.executor());
+                    registrations.add(registration);
                 }
             }
         } catch (ServiceConfigurationError serviceFailure) {
@@ -123,8 +133,15 @@ public final class WorkerProcessComposition implements AutoCloseable {
         if (providerCount == 0) {
             throw new IllegalStateException("No JobExecutorProvider is configured; add an application provider to the runtime classpath");
         }
-        requireNonEmpty(registry);
-        return registry;
+        if (registrations.isEmpty()) {
+            throw new IllegalStateException("Executor registry is empty; refusing to start a Worker");
+        }
+        // Apply registry validation here so duplicate names fail during discovery, before callers act on it.
+        DefaultExecutorRegistry validation = new DefaultExecutorRegistry();
+        for (JobExecutorRegistration registration : registrations) {
+            validation.register(registration.jobType(), registration.executor());
+        }
+        return java.util.List.copyOf(registrations);
     }
 
     private static void requireNonEmpty(DefaultExecutorRegistry registry) {
