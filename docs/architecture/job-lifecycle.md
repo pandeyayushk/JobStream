@@ -1,50 +1,51 @@
 # Job Lifecycle
 
-This document describes the implemented Job states and transition ownership. Phase 8 adds durable scheduled waiting and release but does not add lifecycle states.
+This document describes the persisted lifecycle used by the production `jobstream worker run` path. It adds no lifecycle states. Worker instances constructed without a claim store retain a legacy in-memory retry path; that compatibility path is not used by the production Worker composition.
 
 ## Lifecycle states
 
 | State | Meaning |
 |---|---|
-| `PENDING` | A new Job is awaiting submission or is waiting in the durable scheduler. |
-| `QUEUED` | The Job is persisted and its JobId is available in a named priority queue. |
-| `PROCESSING` | A Worker has loaded the Job and execution is underway. |
-| `COMPLETED` | The executor succeeded. |
-| `FAILED` | Execution failed; Worker records the reason and evaluates retry policy. |
-| `RETRYING` | A retry was permitted and is waiting either in the Worker's in-memory retry scheduler or, when explicitly scheduled, in durable scheduler indexes. Worker backoff is not integrated with the durable scheduler. |
-| `DEAD` | Retry is unavailable or exhausted; the Job is in the dead-letter queue. |
+| `PENDING` | New or delayed Job waiting for submission/release. |
+| `QUEUED` | Persisted JobId is available in a named priority queue. |
+| `PROCESSING` | A Worker owns a fenced claim and may execute the Job while its lease remains valid. |
+| `COMPLETED` | The executor succeeded and the claim-validated outcome was persisted. |
+| `FAILED` | Failure state used while evaluating retry policy and by the legacy Worker path; the production claim path commits retry or terminal failure atomically instead of persisting an intermediate FAILED record. |
+| `RETRYING` | Retry disposition committed with a due time and destination in durable scheduler indexes. |
+| `DEAD` | Terminal failure was committed to the authoritative Job record and DLQ. |
 
-## Transition ownership
+## Persisted transition ownership
 
-| Transition | Owner | Phase | Implemented behavior |
-|---|---|---:|---|
-| `PENDING -> QUEUED` | Queue submission | 3 | `QueueCoordinator` and `RedisJobSubmissionStore` persist the queued snapshot, update status indexes, and insert the JobId into the priority queue atomically. |
-| `PENDING -> QUEUED` | `RedisSchedulerPoller` | 8 | When a scheduled pending Job is due, one Lua release updates the Job/status indexes, removes schedule indexes, and inserts its JobId into the target priority queue atomically. |
-| `QUEUED -> PROCESSING` | Worker acquisition | 4 | Worker acquires the ID, loads the authoritative Job, and saves `PROCESSING`. |
-| `PROCESSING -> COMPLETED` | Executor success through Worker | 5 | Worker persists the successful result. |
-| `PROCESSING -> FAILED` | Execution failure through Worker | 5 | Missing executor, failure result, or thrown failure is recorded in `failure.reason`. |
-| `FAILED -> RETRYING` | Retry policy and Worker | 6 | When retry is permitted and available, `withRetryAttempt` increments retry count and records the latest failure. |
-| `RETRYING -> QUEUED` | Worker retry scheduler | 6 | After the in-memory delay, Worker reloads and verifies the Job, saves `QUEUED`, and enqueues its ID. This timer is not durable. |
-| `RETRYING -> QUEUED` | `RedisSchedulerPoller` | 8 | A due Job explicitly placed in the durable scheduler is released atomically to its configured priority queue. Worker retry backoff does not currently use this path. |
-| `FAILED -> DEAD` | Worker and `DeadLetterQueue` | 6 | A no-retry decision or exhausted retry allowance persists `DEAD` and adds the ID to the DLQ. |
-| `DEAD -> QUEUED` | DLQ manual requeue | 6 | `RedisDeadLetterQueue` atomically removes the DLQ reference, resets retry count, persists the queued snapshot, updates indexes, and inserts into the target priority queue. |
+| Transition | Owner | Behavior |
+|---|---|---|
+| `PENDING -> QUEUED` | Immediate submission or `RedisSchedulerPoller` | Submission commits Job/status indexes and priority membership atomically. Delayed release reads the authoritative Job and target index, removes schedule indexes, and inserts the priority reference in one Lua operation. |
+| `QUEUED -> PROCESSING` | Worker claim | Atomic claim removes queue membership, increments Job revision, updates status indexes, and records a unique fencing token with the source queue and lease. |
+| `PROCESSING -> COMPLETED` | Worker | Executor success is committed only while the claim token, revision, and lease remain valid. |
+| `PROCESSING -> RETRYING` | Worker retry disposition | If policy allows a retry, one fenced Redis operation persists retry metadata, due time, revision/status indexes, and the claim-derived destination in scheduler indexes. |
+| `RETRYING -> QUEUED` | `RedisSchedulerPoller` | A due retry is released to the recorded destination's priority queue; priority comes from the authoritative Job. |
+| `PROCESSING -> DEAD` | Worker terminal disposition | One fenced operation persists terminal failure, updates status indexes, and adds the JobId to the DLQ. |
+| `PROCESSING -> QUEUED` | Scheduler claim recovery | After lease expiry, a bounded atomic recovery validates and invalidates the old token, then restores the Job to its recorded source queue with authoritative priority. |
+| `DEAD -> QUEUED` | DLQ manual requeue | The DLQ operation atomically removes its reference, resets retry count, persists the queued revision/status, registers the destination, and inserts the priority reference. |
 
-Scheduling a Job is not a status transition. `RedisJobScheduler` accepts only `PENDING` or `RETRYING`, persists `scheduledAt` with a new revision, and adds JobId/destination indexes while leaving the status unchanged until the poller releases it.
+Job creation with a delayed due time remains `PENDING`; scheduling is an index update, not a new status. `RedisJobScheduler` supports `PENDING` and `RETRYING`, stores JobIds and destination names, and preserves the full `Instant` on the authoritative Job while the ZSET score uses epoch milliseconds.
 
-## Retry semantics
+## Retry and recovery semantics
 
-`maxRetries` is the number of retries permitted after the initial execution attempt. Thus `maxRetries=2` permits three executions. `Job.withRetryAttempt(reason)` accepts only `FAILED`, increments retry count, and updates `lastErrorReason` and `lastFailedAt`. `resetRetryForRequeue()` accepts only `DEAD`, returns `QUEUED`, and resets retry count while retaining the most recent failure diagnostics.
+`maxRetries` is the retry allowance after the initial attempt. The production Worker calculates policy/backoff in Java, but Redis commits a retry and its durable scheduler indexes together under the claim token. A Worker or Scheduler restart therefore does not lose a retry that committed. A process crash before that script commits leaves the claim to expire and be recovered; a crash after commit leaves a durable `RETRYING` record for Scheduler release.
 
-The Phase 6 Worker retry scheduler is in-memory and is not durable across process restart. Phase 8 supplies durable scheduling infrastructure, but the Worker retry path has not been connected to it.
+Lease expiry provides at-least-once recovery, not exactly-once external effects. A Job executor can repeat an external side effect after an ambiguous crash even though a stale token cannot commit JobStream state. Executors must use idempotency where repeated effects are unsafe.
 
-## Lifecycle invariants and limits
+## Invariants and limits
 
-- The persisted Job is authoritative; active and dead-letter queues and scheduler indexes store JobId references.
-- Only `QUEUED` Jobs are eligible for Worker execution.
-- `COMPLETED` is terminal. `DEAD` remains quarantined until explicitly requeued.
-- Job transition validation is defined by `JobStatus`. Redis Job record writes use revision checks; they do not constitute a Worker claim/lease protocol.
-- A malformed or incorrectly routed scheduled record remains indexed for recovery. Missing Jobs and Jobs that are no longer schedulable are cleaned from scheduler indexes.
+- The persisted Job is authoritative. Queue, DLQ, claim, and scheduler indexes store references/metadata, not serialized Job payloads.
+- Claim source queue identity is stored with the fencing token; it is not a Job field.
+- Only a valid unexpired claim can renew or commit an execution outcome.
+- Scheduler recovery is bounded and per-Job atomic. If all Scheduler processes are unavailable, expired claims remain durable but wait for Scheduler restart.
+- A malformed or invalid-destination scheduled record is retained for operator repair. Missing Jobs and jobs no longer in a schedulable state are cleaned deliberately.
+- Process-local metrics may undercount if a process exits after a durable operation commits but before the counter increment.
 
-## Worker acquisition and shutdown
+The legacy Worker constructor without `JobClaimStore` persists `FAILED` and uses a process-local timer. That compatibility path is not crash-durable; production `WorkerProcessComposition` supplies the Redis claim store and durable disposition path.
 
-The acquisition loop calls `dequeueNonBlocking()` and, when empty, waits briefly (50 ms) before trying again. This avoids leaving the acquisition thread blocked in Redis during `Worker.stop()` and makes shutdown deterministic. Retry backoff runs on the separate Worker retry scheduler and does not sleep a processing thread.
+## Acquisition and shutdown
+
+Production acquisition uses nonblocking atomic claims and waits briefly when idle so shutdown is not trapped in a blocking Redis dequeue. Shutdown stops new claims, drains against one global deadline, then requests cooperative interruption. Arbitrary executor code cannot be forcibly terminated; unfinished claims are left to expire and be recovered by Scheduler.

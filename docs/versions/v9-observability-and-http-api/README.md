@@ -1,10 +1,10 @@
 # Phase 9 — Observability & HTTP API
 
-**Status: Phase 9 implementation complete.** The executable JAR includes an `api` subcommand, Redis-backed management routes, startup queue backfill, and JSON metrics. Phase 10 deployment/runtime work and the explicitly deferred Phase 8 integrations remain future work.
+**Status: Phase 9 implementation complete.** The executable JAR includes an `api` subcommand, Redis-backed management routes, startup queue backfill, and JSON metrics. This guide records the Phase 9 boundary; Phase 10 later delivered the previously deferred retry/runtime integrations and Docker deployment.
 
 ## Existing capabilities and constraints
 
-Phase 8 provides revision-aware Job persistence and submission, numeric priority queues, durable scheduling, and a bounded scheduler poller. Worker retry backoff remains in-memory and is not connected to `RedisJobScheduler`; the CLI has no priority or delayed-submission flags; and scheduler-poller production bootstrap/lifecycle management is absent. These integrations are outside Phase 9.
+At the end of Phase 9, Worker retry backoff remained in-memory, CLI priority/delay flags were absent, and the scheduler poller had no production process. Phase 10 subsequently implemented durable fenced retry disposition, CLI flags, and a separate Scheduler runtime. These items remain outside the Phase 9 increment.
 
 Existing interfaces: `JobRepository` supports lookup/save/status queries; `QueueCoordinator.submit` returns the committed queued snapshot; `JobQueue` operates on a supplied queue name but cannot enumerate names; `DeadLetterQueue` supports paginated listing and requeue; `WorkerRegistry` provides Redis-backed registration and `listActiveWorkers`; `JobScheduler` and `SchedulerPoller` provide storage and bounded release without runtime wiring.
 
@@ -102,19 +102,19 @@ Cancellation is excluded. `JobStatus` has no cancellation state, `JobQueue` cann
 
 ## Security boundary
 
-Bind to `127.0.0.1` by default; the `api` command requires `--allow-remote` for a non-loopback address and logs a warning. There is no built-in authentication. Remote use requires trusted private networking and an authenticated reverse proxy/firewall; the API is not safe for direct public exposure. Keep Redis credentials protected and never echo them. Require JSON content type, validate paths and inputs before Redis calls, constrain JSON parsing, cap body size at 1 MiB, and sanitize request/error logs.
+At Phase 9 completion, the API had no built-in authentication. Phase 10 Step 7 subsequently added optional bearer authentication from `JOBSTREAM_API_AUTH_TOKEN` or `JOBSTREAM_API_AUTH_TOKEN_FILE`. When a token is configured, management and readiness routes require it while liveness remains unauthenticated. Loopback with no token remains a local-development compatibility mode. Non-loopback binding now requires a token plus `--allow-remote`; remote access still needs trusted TLS termination and network restrictions and is not safe for direct public exposure. Keep Redis credentials protected and never echo them. Require JSON content type, validate paths and inputs before Redis calls, cap body size at 1 MiB, and sanitize request/error logs.
 
 `RedisConfig` carries Redis host, port, and an optional password. The CLI reads the password from `JOBSTREAM_REDIS_PASSWORD` and passes the same config to the application Redis client and the isolated readiness PING client. Passwords are not command-line options, embedded in a Redis URL, or printed. `CliContext` owns and closes the shared application client; readiness owns and closes its temporary client.
 
 `ApiConfig` defaults to `127.0.0.1:8080`, a 1 MiB request-body limit, 8 executor threads, and queue capacity 128. It validates address, port (including port 0 for ephemeral test binding), positive limits, and executor bounds. It contains no Redis credentials and constructing it does not start a server.
 
-Run the packaged API with `java -jar jobstream.jar api`. `--bind-address` and `--api-port` configure the API listener. Existing root `--host` and `--port` options configure Redis before the `api` subcommand. Non-loopback addresses require explicit `--allow-remote` and produce an operator warning. The API has no built-in authentication; remote deployments require a trusted authenticated proxy or equivalent network controls. Shutdown closes the HTTP server and shared Redis client. The scheduler poller and Worker are not started by this command. Thus API counters describe only the API process; a separately launched Worker process has separate process-local counters.
+Run the packaged API with `java -jar jobstream.jar api`. `--bind-address` and `--api-port` configure the API listener. Existing root `--host` and `--port` options configure Redis before the `api` subcommand. Configure an API token through exactly one supported environment or secret-file source; never pass it in a URL or CLI argument. Non-loopback addresses require the token and explicit `--allow-remote`, and produce an operator warning. Shutdown closes the HTTP server and shared Redis client. The scheduler poller and Worker are not started by this command. Thus API counters describe only the API process; a separately launched Worker process has separate process-local counters.
 
 The HTTP executor uses a fixed worker count and bounded queue. On saturation the caller-runs policy applies backpressure on the JDK server dispatcher instead of growing worker threads or terminating dispatch; accepting additional connections is delayed while the overflow request runs.
 
 ## Phase boundary
 
-Phase 9 implementation is complete: Jackson 3.3.0 and API configuration/error foundation; JDK HTTP server lifecycle and health routes; packaged-JAR `api` command with authenticated Redis configuration, startup queue backfill, and loopback default; queue registry and atomic registration; process-local counters; management endpoints; and JSON `/metrics` with Redis-backed gauges. Phase 10 deployment/runtime work remains. Deferred integrations and features include Worker retry-to-Redis scheduling, CLI priority/delay submission flags, a production Worker runtime, scheduler-poller bootstrap, cancellation, latency metrics, Prometheus exposition, durable cluster-wide counters, richer worker state, and built-in API authentication.
+Phase 9 implementation is complete: Jackson 3.3.0 and API configuration/error foundation; JDK HTTP server lifecycle and health routes; packaged-JAR `api` command with authenticated Redis configuration, startup queue backfill, and loopback default; queue registry and atomic registration; process-local counters; management endpoints; and JSON `/metrics` with Redis-backed gauges. Later Phase 10 Steps 3–7 added fenced Worker claims, scheduler recovery/runtime, production Worker runtime, CLI priority/delayed submission, and optional API bearer authentication. Remaining deployment/hardening work includes containers, in-process TLS, rate limiting, cancellation, latency metrics, Prometheus exposition, durable cluster-wide counters, and richer Worker inspection.
 
 ## Implementation sequence
 

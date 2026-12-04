@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class DlqCommandIntegrationTest {
 
-    private static final String REDIS_URI = "redis://localhost:6379";
+    private static final String REDIS_URI = io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri();
 
     private RedisClient client;
     private RedisJobRepository repository;
@@ -44,7 +44,7 @@ class DlqCommandIntegrationTest {
         repository = new RedisJobRepository(client, serializer);
         deadLetterQueue = new RedisDeadLetterQueue(client, serializer);
         queue = new RedisJobQueue(client);
-        client.flushDB();
+        io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.clearTestDatabase(client);
 
         originalOut = System.out;
         originalErr = System.err;
@@ -60,7 +60,7 @@ class DlqCommandIntegrationTest {
         System.setOut(originalOut);
         System.setErr(originalErr);
         System.setIn(originalIn);
-        client.flushDB();
+        io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.clearTestDatabase(client);
         client.close();
     }
 

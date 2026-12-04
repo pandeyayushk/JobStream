@@ -23,14 +23,14 @@ public class RedisJobSubmissionStoreTest {
 
     @BeforeEach
     void rememberExistingRegistryEntries() {
-        try (RedisClient client = RedisClient.create("redis://localhost:6379")) {
+        try (RedisClient client = RedisClient.create(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri())) {
             registeredBeforeTest = client.smembers(RedisQueueRegistry.REDIS_KEY);
         }
     }
 
     @AfterEach
     void removeQueueDataCreatedByTest() {
-        try (RedisClient client = RedisClient.create("redis://localhost:6379")) {
+        try (RedisClient client = RedisClient.create(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri())) {
             Set<String> current = client.smembers(RedisQueueRegistry.REDIS_KEY);
             current.removeAll(registeredBeforeTest);
             for (String queueName : current) {
@@ -46,7 +46,7 @@ public class RedisJobSubmissionStoreTest {
     @Test
     public void submitMovesPendingJobToQueued() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         JacksonJobSerializer serializer = new JacksonJobSerializer();
@@ -91,7 +91,7 @@ public class RedisJobSubmissionStoreTest {
 
     @Test
     public void wrongTypeRegistryPreventsSubmissionStateAndQueueMutations() {
-        RedisClient client = RedisClient.create("redis://localhost:6379");
+        RedisClient client = RedisClient.create(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri());
         JacksonJobSerializer serializer = new JacksonJobSerializer();
         RedisJobRepository repository = new RedisJobRepository(client, serializer);
         String queueName = "submission-registry-type-" + UUID.randomUUID();
@@ -128,7 +128,7 @@ public class RedisJobSubmissionStoreTest {
 
     @Test
     public void staleSubmissionCannotOverwriteNewerPersistedJob() {
-        RedisClient client = RedisClient.create("redis://localhost:6379");
+        RedisClient client = RedisClient.create(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri());
         JacksonJobSerializer serializer = new JacksonJobSerializer();
         RedisJobRepository repository = new RedisJobRepository(client, serializer);
         RedisJobSubmissionStore store = new RedisJobSubmissionStore(client, serializer);
@@ -158,7 +158,7 @@ public class RedisJobSubmissionStoreTest {
 
     @Test
     public void submissionReturnsCommittedSnapshotWithRevisionAndJobFields() {
-        RedisClient client = RedisClient.create("redis://localhost:6379");
+        RedisClient client = RedisClient.create(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri());
         JacksonJobSerializer serializer = new JacksonJobSerializer();
         RedisJobRepository repository = new RedisJobRepository(client, serializer);
         String queueName = "submission-result-" + UUID.randomUUID();
@@ -215,7 +215,7 @@ public class RedisJobSubmissionStoreTest {
     @Test
     public void submitMovesDeadJobToQueued() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         JacksonJobSerializer serializer = new JacksonJobSerializer();
@@ -270,7 +270,7 @@ public class RedisJobSubmissionStoreTest {
     @Test
     public void submitAddsExactlyOneJobIdToQueue() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         JacksonJobSerializer serializer = new JacksonJobSerializer();
@@ -297,7 +297,7 @@ public class RedisJobSubmissionStoreTest {
     @Test
     public void submitRejectsNullOriginalJob() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         JacksonJobSerializer serializer = new JacksonJobSerializer();
@@ -320,7 +320,7 @@ public class RedisJobSubmissionStoreTest {
     @Test
     public void submitRejectsNullQueuedJob() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         JacksonJobSerializer serializer = new JacksonJobSerializer();
@@ -343,7 +343,7 @@ public class RedisJobSubmissionStoreTest {
     @Test
     public void submitRejectsNullQueueName() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         JacksonJobSerializer serializer = new JacksonJobSerializer();
@@ -363,7 +363,7 @@ public class RedisJobSubmissionStoreTest {
     @Test
     public void submitRejectsBlankQueueName() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         JacksonJobSerializer serializer = new JacksonJobSerializer();

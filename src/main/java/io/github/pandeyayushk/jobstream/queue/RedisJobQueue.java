@@ -31,6 +31,11 @@ public class RedisJobQueue implements JobQueue {
         this.client = client;
     }
 
+    /** Creates the claim adapter over this queue's borrowed Redis client. */
+    public io.github.pandeyayushk.jobstream.worker.JobClaimStore claimStore() {
+        return new io.github.pandeyayushk.jobstream.worker.RedisJobClaimStore(client, serializer);
+    }
+
     @Override
     public void enqueue(JobId jobId, String queueName) {
         validateQueueName(queueName);

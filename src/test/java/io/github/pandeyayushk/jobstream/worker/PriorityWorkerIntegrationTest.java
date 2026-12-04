@@ -16,6 +16,7 @@ import io.github.pandeyayushk.jobstream.retry.DeadLetterQueue;
 import io.github.pandeyayushk.jobstream.retry.FixedDelayRetryPolicy;
 import io.github.pandeyayushk.jobstream.retry.RedisDeadLetterQueue;
 import io.github.pandeyayushk.jobstream.serialization.JacksonJobSerializer;
+import io.github.pandeyayushk.jobstream.schedule.RedisSchedulerPoller;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,6 +30,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -44,10 +47,11 @@ class PriorityWorkerIntegrationTest {
     private String queueName;
     private final List<JobId> jobIds = new CopyOnWriteArrayList<>();
     private Worker worker;
+    private ScheduledExecutorService scheduler;
 
     @BeforeEach
     void setUp() {
-        client = RedisClient.create("redis://localhost:6379");
+        client = RedisClient.create(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri());
         queueName = "worker-priority-" + UUID.randomUUID();
         JacksonJobSerializer serializer = new JacksonJobSerializer();
         repository = new RedisJobRepository(client, serializer);
@@ -56,10 +60,17 @@ class PriorityWorkerIntegrationTest {
         executors = new DefaultExecutorRegistry();
         deadLetterQueue = new RedisDeadLetterQueue(client, serializer);
         coordinator = new QueueCoordinatorImp(new RedisJobSubmissionStore(client, serializer));
+        RedisSchedulerPoller poller = new RedisSchedulerPoller(client, serializer);
+        scheduler = Executors.newSingleThreadScheduledExecutor();
+        scheduler.scheduleWithFixedDelay(() -> {
+            poller.pollOnce(20);
+            poller.recoverExpiredClaims(20);
+        }, 0, 10, TimeUnit.MILLISECONDS);
     }
 
     @AfterEach
     void tearDown() {
+        if (scheduler != null) scheduler.shutdownNow();
         if (worker != null && worker.status() != WorkerStatus.STOPPED) {
             worker.stop();
         }

@@ -21,7 +21,7 @@ At decision time, the project pinned Jackson 3.2.2. That minor line is closed; J
 - No new HTTP framework dependency or HTTP/Jackson version conflict.
 - The project owns routing, JSON body binding, validation, error mapping, executor bounds, and lifecycle tests; these must be kept in shared API utilities and covered by HTTP integration tests.
 - The JDK server is intentionally a small embedded server, not a full REST framework. Revisit if requirements expand substantially.
-- Bind loopback by default. Remote binding is explicit and still requires an authenticated trusted edge because v1 has no built-in authentication.
+- Bind loopback by default. Phase 10 Step 7 adds optional bearer authentication for management/readiness routes and requires both a configured token and explicit operator opt-in for remote binding. A trusted TLS/network edge remains required; see [ADR-017](ADR-017-container-and-api-security.md).
 
 ## References
 

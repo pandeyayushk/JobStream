@@ -82,7 +82,7 @@ public class RedisDeadLetterQueue implements DeadLetterQueue {
             redis.call('SREM', KEYS[3], ARGV[3])
             redis.call('SADD', KEYS[4], ARGV[3])
 
-            enqueuePriority(KEYS[5], KEYS[6], KEYS[7], KEYS[8], ARGV[5], ARGV[3], tonumber(ARGV[4]))
+            enqueuePriority(KEYS[5], KEYS[6], KEYS[7], KEYS[8], ARGV[5], ARGV[3], tonumber(ARGV[4]), true)
             return 1
             """;
 

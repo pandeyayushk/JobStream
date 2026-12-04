@@ -1,178 +1,194 @@
 # JobStream
 
-A learning-oriented, production-minded distributed job queue written in Java, backed by Redis.
+JobStream is a Java job-queue engine for applications that need to store work reliably and process it in the background. It uses Redis to persist Jobs and coordinate named queues, scheduling, retries, and Worker ownership across independent processes.
 
-## What is JobStream?
+Applications provide the business logic: a plugin registers the Job types it can execute. JobStream supplies the queue, Scheduler, Worker, and lifecycle infrastructure around those handlers.
 
-JobStream is a distributed job queue system designed to explore and implement core concepts of distributed systems: job lifecycle management, persistent queuing, concurrent worker processing, retry mechanisms, and operational observability.
+## Features
 
-The project is being built incrementally, phase by phase, with thorough documentation guiding every step.
-
-## Current Status
-
-**Phase 9 — Observability & HTTP API (Complete)**
-
-- Java 21 and Maven project: `io.github.pandeyayushk:jobstream:1.0-SNAPSHOT`
-- Domain model: `JobId`, `JobStatus`, `Payload`, and `Job`
-- JSON serialization via Jackson Databind 3.3.0, without Jackson annotations on domain classes
-- Redis persistence via Jedis 8.0.1 `RedisClient`, with authoritative job records and secondary status indexes
-- Numeric priority queueing via `JobQueue`, `RedisJobQueue`, and `RedisPriorityQueueStore`; Redis Sorted Sets order higher integer priorities first, with FIFO order for equal priorities
-- Durable delayed scheduling via `JobScheduler` and `RedisJobScheduler`; scheduler indexes store JobIds and destination queue names while Job records remain authoritative
-- Bounded `SchedulerPoller.pollOnce(batchSize)` with injected Clock, atomic per-Job release, revision updates, and a persistent rotating cursor
-- Revision-based optimistic concurrency for Job writes; stale snapshots are rejected and repository/submission operations return persisted Job snapshots
-- Legacy active queue Lists migrate to the priority ZSET on first queue use; the dead-letter queue remains a Redis List
-- Atomic queue submission through `QueueCoordinator` and `RedisJobSubmissionStore`, using Redis Lua compare-and-set
-- Worker lifecycle, registry, TTL heartbeat, graceful shutdown, and bounded concurrent processing
-- Type-based execution through `ExecutorRegistry` and `JobExecutor`, with `ExecutionResult` outcomes persisted by Worker
-- Retry policies: no retry, fixed delay, and exponential backoff with jitter
-- In-memory scheduled retry requeueing that leaves processing threads available
-- Retry state persisted as part of each Job record
-- Redis Dead-Letter Queue (DLQ), failure handling, inspection, purge, and manual requeue
-- Picocli CLI for job submission/status, queue inspection, worker listing, and DLQ operations
-- Runnable HTTP API via `jobstream api`, with health, job management, queue, worker, and DLQ endpoints
-- JSON `/metrics` endpoint with process-local counters and Redis-backed queue-depth and active-worker gauges
-
-Phase 9 is implemented and complete. Its counters are process-local and do not aggregate across separate API and Worker processes. The API runs on loopback by default and has no built-in authentication.
-
-The following integrations and capabilities remain deferred:
-
-- Production Worker runtime.
-- Production scheduler-poller bootstrap.
-- Worker retry integration with `RedisJobScheduler`.
-- CLI priority and delayed-submission flags.
-- Docker deployment and orchestration.
-- Built-in API authentication.
-- Cluster-wide metrics and Prometheus exposition.
-
-Phase 10 deployment and production hardening is planned; the project is not presented as production-ready.
-
-## Technology Stack
-
-| Component | Technology |
-|---|---|
-| Language | Java 21 LTS |
-| Build System | Apache Maven |
-| Testing | JUnit 5 |
-| Serialization | Jackson Databind 3.3.0 |
-| Persistence | Redis via Jedis 8.0.1 |
-| HTTP server | JDK `com.sun.net.httpserver.HttpServer` |
-| Queue Backend | Redis Sorted Sets for priority queues; Redis Set for queue-name registry; Redis Lists for legacy queue migration and the DLQ |
+- Redis-backed Job persistence and lifecycle tracking.
+- Named queues with numeric priority ordering; higher priorities run first and ties preserve FIFO order.
+- Immediate and durable delayed Job submission.
+- A Scheduler that releases delayed Jobs and durable retries when due, and recovers expired Worker claims.
+- Concurrent Workers with fenced claims, graceful shutdown, and a Dead Letter Queue for terminal failures.
+- Java `ServiceLoader` discovery for application executor plugins.
+- A numbered interactive CLI with an optional metadata-driven Job submission wizard.
+- An optional authenticated HTTP management API.
+- Docker Compose deployment for separate API, Scheduler, Worker, and Redis services.
 
 ## Requirements
 
-- JDK 21
-- Apache Maven 3.8+
-- Redis at `localhost:6379` for the Redis integration tests (for example, via Docker)
+- Java 21. Maven 3.9 or later is needed when building from source or when a launcher needs to build a missing JAR.
+- A reachable Redis instance. The default endpoint is `localhost:6379`; configure it with `JOBSTREAM_REDIS_HOST` and `JOBSTREAM_REDIS_PORT` when needed.
+- An application executor plugin is required for a Worker to execute application Job types. JobStream does not bundle an email, payment, report, or other application-specific executor.
+- The supplied `.bat` launchers are for Windows PowerShell and resolve project paths relative to their own location. An existing packaged JAR can be reused without rebuilding.
+
+## First-time startup
+
+Start or configure a normal development Redis instance, then open PowerShell at any location and run the launcher:
 
 ```powershell
-java -version
-mvn -version
-```
-
-## Build
-
-```powershell
-mvn clean package
-```
-
-## Test
-
-```powershell
-mvn test
-```
-
-## Run
-
-```powershell
-mvn clean package
-java -jar target/jobstream-1.0-SNAPSHOT.jar --help
-java -jar target/jobstream-1.0-SNAPSHOT.jar api --help
-java -jar target/jobstream-1.0-SNAPSHOT.jar api
-```
-
-The API listens on `127.0.0.1:8080` by default and requires Redis. Configure the Redis password through `JOBSTREAM_REDIS_PASSWORD`; do not pass it as a command-line argument. Non-loopback binding requires `--allow-remote` and an authenticated proxy or equivalent network controls.
-
-### Interactive CLI (Windows)
-
-Build the executable JAR and start the interactive shell:
-
-```powershell
-mvn clean package
 .\js.bat
 ```
 
-The shell connects to Redis at `localhost:6379` by default. The one-shot Picocli commands remain available by passing arguments, for example `java -jar target/jobstream-1.0-SNAPSHOT.jar --help`. To run `js.bat` from any directory, add the JobStream project directory to your Windows `PATH`. For the current PowerShell session, use `$env:Path += ";C:\path\to\JobStream"`; replace the example with the actual project directory. For a persistent entry, add that directory under **Environment Variables > Path** in Windows Settings.
-
-### HTTP API
-
-Start the API from the packaged executable JAR:
+If `target\jobstream-1.0-SNAPSHOT.jar` is missing, the launcher builds it using `mvn -DskipTests package`, then opens the interactive menu. It does not run the Redis integration suite. To force a rebuild before opening the menu:
 
 ```powershell
-java -jar target/jobstream-1.0-SNAPSHOT.jar api
+.\js.bat --rebuild
 ```
 
-The API binds to `127.0.0.1:8080` by default. Set Redis host and port with the existing root options (before `api`), and set `JOBSTREAM_REDIS_PASSWORD` in the process environment when Redis requires authentication:
+The CLI defaults to Redis at `localhost:6379`. Set connection variables in the current PowerShell session when using another Redis endpoint:
 
 ```powershell
-$env:JOBSTREAM_REDIS_PASSWORD = "your-secret"
-java -jar target/jobstream-1.0-SNAPSHOT.jar --host redis.internal --port 6379 api --bind-address 127.0.0.1 --api-port 8080
+$env:JOBSTREAM_REDIS_HOST = '127.0.0.1'
+$env:JOBSTREAM_REDIS_PORT = '6379'
 ```
 
-Use `api --help` to see API options. Non-loopback binding requires the explicit `--allow-remote` option and prints a warning. The API has no built-in authentication; remote deployments require a trusted authenticated proxy or equivalent network controls. API counters are process-local. A separate worker process would maintain independent counters; no production Worker runtime is currently composed by this application.
+Redis credentials use `JOBSTREAM_REDIS_PASSWORD` or `JOBSTREAM_REDIS_PASSWORD_FILE`; never put secrets in command arguments. See [configuration](docs/requirements/configuration.md) for all settings and precedence.
 
-At API startup, the application scans legacy active-queue List keys and priority-queue Sorted Set keys to backfill `jobstream:queues` before accepting requests. New active queue insertions register names atomically. The scheduler poller and a production Worker runtime are not started by this command.
+Normal JobStream use does not require the test Redis service. Integration tests require `JOBSTREAM_TEST_REDIS_URI` pointing to a dedicated disposable Redis bound to loopback on a non-default port. The CLI integration tests use that same host and port. Never run tests against a normal development Redis. See the [Compose Redis test notes](docs/deployment/docker-compose.md#redis-integration-tests).
+
+On Windows, run the full test suite with `.\test.bat`. It starts the separate test Redis on `127.0.0.1:6381`, pins both test and application Redis settings to that endpoint, and runs Maven's complete test phase. The test Redis stays running for another run. Use `.\test-redis.bat stop` to stop it, `.\test-redis.bat start` to start it again, and `.\test-redis.bat status` to check it. These commands do not start, stop, or clear the development Redis on port 6379.
+
+## Interactive CLI
+
+With no command arguments, `js.bat` opens this menu:
+
+```text
+1. Manage Services
+2. Submit a Job
+3. Check Job Status
+4. Inspect Queues
+5. View Active Workers
+6. Dead Letter Queue
+7. Configuration and Help
+0. Exit
+```
+
+### 1. Manage Services
+
+Start one Scheduler and one or more Workers without leaving the menu. Worker startup asks for a queue (default `default`) and concurrency (default `4`). View shell-managed runtime states and registered Workers, then stop only services started by this shell. External Workers are identified separately and are never stopped by the shell. Scheduler and Workers use their existing graceful shutdown lifecycles; exiting the shell also requests cleanup of its managed services.
+
+### 2. Submit a Job
+
+The wizard discovers installed `JobExecutorProvider` implementations. Choose a registered Job type, fill in its declared fields, then choose queue, numeric priority, and optional delay. Review the payload preview and confirm to submit; the resulting Job ID is shown.
+
+Optional plugin metadata controls the field prompts and validation. A plugin without metadata can be selected and given a raw JSON object. When no providers are installed, choose manual input to submit a Job type and JSON payload. The Job can be stored, but it cannot execute until an application Worker has a provider registered for that type.
+
+An application-owned email plugin might declare `from`, `to`, `subject`, and `body` fields for an `email.send` Job. This is an example only: JobStream does not include a production email executor. Do not put API keys, passwords, or other secrets in Job payloads.
+
+### 3. Check Job Status
+
+Enter the Job ID returned during submission. The view shows the persisted type, lifecycle status, priority, retry count, timestamps, scheduled time when present, and available failure reason.
+
+### 4. Inspect Queues
+
+The menu lists registered queue names, reads each queue's current size, and can show queued Job IDs. Queue size and contents are point-in-time observations; the queue can change while you inspect it.
+
+### 5. View Active Workers
+
+See Worker registrations whose heartbeat is currently present, along with stored status and start time. Workers started by this shell are annotated with their queue and concurrency; other registrations are marked external. Registry visibility does not prove that a Worker is making progress on a Job.
+
+### 6. Dead Letter Queue
+
+List dead Jobs, choose a Job to requeue to a target queue, or purge the DLQ. Purge requires explicit confirmation. Requeueing does not count as a new submission or a new DLQ move.
+
+### 7. Configuration and Help
+
+Review effective Redis, Worker, Scheduler, and API defaults, then view command shortcuts and help.
+
+### 0. Exit
+
+The shell closes the Scheduler and Workers it started, then closes its own CLI resources. It does not stop external processes. Workers drain under their configured shutdown deadline; unfinished claims remain recoverable by the Scheduler after lease expiry.
+
+The following shortcuts remain available in the shell: `submit`, `status`, `queue`, `workers`, `dlq`, `requeue`, `purge`, `help`, `clear`, and `exit`.
+
+## Normal operating workflow
+
+1. Start Redis and configure `JOBSTREAM_REDIS_HOST` / `JOBSTREAM_REDIS_PORT` if it is not at the default endpoint.
+2. Run `.\js.bat` and choose **Manage Services**.
+3. Start the Scheduler if you will use delayed Jobs or durable retries.
+4. Start a Worker for the queue that should consume the Jobs.
+5. Choose **Submit a Job**, select the type, and fill in the fields.
+6. Review the preview and confirm submission.
+7. Use **Check Job Status** with the returned Job ID.
+
+Immediate Jobs are atomically submitted to a ready queue for Workers. Delayed Jobs and durable retries wait in Scheduler indexes until due; the Scheduler must be running to release them. The Worker must consume the same queue selected at submission.
+
+## Direct CLI commands
+
+Use `js.bat` for direct Picocli commands; it includes the `plugins\*` classpath:
+
+```powershell
+.\js.bat --help
+.\js.bat job --help
+.\js.bat job submit --type example-task --payload '{}'
+.\js.bat job submit --type example-task --payload-file .\payload.json
+.\js.bat job status JOB_ID
+.\js.bat scheduler
+.\worker.bat --queue default --concurrency 2
+.\js.bat api
+```
+
+`worker.bat` starts a standalone Worker and also includes `plugins\*`. Commands can also be run from the packaged JAR with `java -jar`, but the JAR-only classpath does not load external plugin JARs. Use the launcher (or an explicit classpath) for plugin discovery.
+
+For Windows PowerShell 5.1, avoid passing JSON quotes through native argument conversion. Write JSON to a UTF-8 file and use `--payload-file`:
+
+```powershell
+$payload = ConvertTo-Json -InputObject @{ message = 'hello' } -Compress
+$payloadPath = Join-Path $PWD 'job-payload.json'
+[IO.File]::WriteAllBytes($payloadPath, [Text.Encoding]::UTF8.GetBytes($payload))
+.\js.bat job submit --type example-task --payload-file $payloadPath --queue default --priority 3
+```
+
+The same `--payload-file` option works when invoking the JAR directly. The option reads a UTF-8 JSON object from the given path; `--payload` and `--payload-file` are mutually exclusive.
+
+## Create an application executor plugin
+
+Application developers implement their own `JobExecutor`, register Job types through `JobExecutorProvider`, and package the provider in a plugin JAR. Optional input metadata lets the interactive wizard generate forms for those types. JobStream owns queue infrastructure; application teams own business logic, external integrations, and their secret configuration.
+
+Follow the [executor plugin guide](docs/guides/creating-executors.md) for implementation, the exact ServiceLoader descriptor, packaging, and installation in `plugins\`.
+
+## Architecture overview
+
+```text
+CLI / optional HTTP API ---> Redis <--- Scheduler
+                              ^  ^
+                              |  +------ Workers ---> application executor plugin
+                              +--------- Job records, queues, schedules, claims
+```
+
+Redis stores authoritative Jobs and coordinates queue, schedule, and claim indexes. The Scheduler releases due work and recovers expired claims. Workers claim and execute registered Job types. The optional API manages and inspects state; it does not execute Jobs or automatically start the Scheduler or Workers.
+
+See the [architecture overview](docs/architecture/system-overview.md) and [Job lifecycle](docs/architecture/job-lifecycle.md) for more detail.
+
+## Configuration and security
+
+Common environment settings include:
+
+- `JOBSTREAM_REDIS_HOST`, `JOBSTREAM_REDIS_PORT`, `JOBSTREAM_REDIS_PASSWORD`, and `JOBSTREAM_REDIS_PASSWORD_FILE`.
+- `JOBSTREAM_WORKER_QUEUE`, `JOBSTREAM_WORKER_CONCURRENCY`, and `JOBSTREAM_WORKER_SHUTDOWN_TIMEOUT_MS`.
+- `JOBSTREAM_SCHEDULER_POLL_INTERVAL_MS` and `JOBSTREAM_SCHEDULER_BATCH_SIZE`.
+- `JOBSTREAM_API_BIND_ADDRESS`, `JOBSTREAM_API_PORT`, `JOBSTREAM_API_AUTH_TOKEN`, and `JOBSTREAM_API_AUTH_TOKEN_FILE`.
+
+Keep credentials in environment variables or secret files, not command arguments, URLs, Job payloads, or plugin archives. The API binds to loopback by default. Remote API access requires explicit opt-in and a configured bearer token, and production deployment also requires trusted TLS termination and network controls. See [HTTP API requirements](docs/requirements/http-api.md) and [configuration requirements](docs/requirements/configuration.md).
+
+## Guarantees and limitations
+
+- Delivery is at least once. A crash after an external side effect but before durable completion can cause an executor to run again. Use application idempotency or deduplication when duplicate effects matter; exactly-once external execution is not guaranteed.
+- JobStream requires Redis availability. Redis persistence such as AOF helps with process/container restarts but is not a backup or a guarantee against host or volume loss.
+- Metrics counters are process-local; separate API and Worker processes do not aggregate their counters into a cluster-wide total.
+- JobStream does not bundle production application-specific executors. A Worker needs a plugin for the Job types it should execute.
+- JobStream does not terminate TLS inside the API. Remote deployments must protect the API with a trusted proxy or equivalent network boundary.
 
 ## Documentation
 
-JobStream uses a structured documentation system to guide development:
-
-| Directory | Purpose |
-|---|---|
-| `docs/requirements/` | What the system must do |
-| `docs/architecture/` | How the system is structured |
-| `docs/decisions/` | Why architectural choices were made (ADRs) |
-| `docs/versions/` | Phase-by-phase implementation guides |
-
-### Key Documents
-
-- [Project Structure](docs/architecture/project-structure.md) - Canonical package and repository layout
-- [System Overview](docs/architecture/system-overview.md) - High-level architecture
-- [Job Lifecycle](docs/architecture/job-lifecycle.md) - Job states and transitions
-- [Phase 6 Reliability & Retry](docs/versions/v6-reliability-and-retry/README.md) - Implemented retry and DLQ behavior
-- [Phase 7 CLI](docs/versions/v7-cli/README.md) - Implemented Picocli operational commands
-- [Phase 8 Scheduling & Priority](docs/versions/v8-scheduling-and-priority/README.md) - Implemented priority queue and durable scheduler infrastructure, with integrations still deferred
-- [Phase 9 Observability & HTTP API](docs/versions/v9-observability-and-http-api/README.md) - Complete; runnable management API and metrics
-- [Phase 10 Deployment & Production Hardening](docs/versions/v10-deployment-and-hardening/README.md) - Planned
-- [ADR Index](docs/decisions/README.md) - Architecture decision records
-
-## Development Roadmap
-
-| Phase | Name | Status |
-|---|---|---|
-| 0–8 | Existing completed phases | Complete |
-| 9 | Observability & HTTP API | Complete |
-| 10 | Deployment & Production Hardening | Planned |
-
-Phase 8's Worker retry integration, CLI scheduling flags, and production scheduler-poller bootstrap remain deferred, along with the other items listed under Current Status. Each phase has a guide in `docs/versions/`; completed guides describe the implemented scope and deferred integrations.
-
-## Development Philosophy
-
-JobStream follows a **build-first** approach:
-
-```
-READ -> UNDERSTAND -> DESIGN -> IMPLEMENT -> TEST -> REVIEW -> VALIDATE -> MERGE
-```
-
-The documentation guides the developer through each phase. AI assistance is reserved for architecture review, debugging, concurrency problems, and design trade-offs - not for routine questions about what to build next.
-
-## Git Workflow
-
-```
-master (default branch; stable milestones)
-  └── phase-N-name (implementation branch)
-       └── implement -> test -> review -> validate -> merge
-```
-
-## License
-
-This project is a personal learning and portfolio project.
+- [Getting started](docs/guides/getting-started.md)
+- [Creating executor plugins](docs/guides/creating-executors.md)
+- [Architecture overview](docs/architecture/system-overview.md)
+- [Job lifecycle](docs/architecture/job-lifecycle.md)
+- [CLI reference](docs/requirements/cli.md)
+- [Configuration](docs/requirements/configuration.md)
+- [Executor system](docs/requirements/executor-system.md)
+- [HTTP API](docs/requirements/http-api.md)
+- [Docker Compose deployment](docs/deployment/docker-compose.md)

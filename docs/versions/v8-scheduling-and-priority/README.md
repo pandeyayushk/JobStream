@@ -66,7 +66,7 @@ PENDING  -> QUEUED
 RETRYING -> QUEUED
 ```
 
-The existing Worker retry scheduler is still an in-memory Phase 6 mechanism. It has not been connected to `RedisJobScheduler`. The poller has no production runtime loop or lifecycle management, and the CLI has no priority or delay submission flags.
+At the Phase 8 boundary, the Worker retry scheduler was still in-memory, the poller had no production runtime, and the CLI had no priority or delay flags. Phase 10 later integrated durable retries with fenced claims, added the Scheduler process runtime, and added CLI priority/delay submission. These later milestones reuse the Phase 8 scheduler structures.
 
 ## 7. Deferred integrations
 

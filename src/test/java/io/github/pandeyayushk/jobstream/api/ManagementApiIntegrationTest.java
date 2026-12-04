@@ -1,6 +1,7 @@
 package io.github.pandeyayushk.jobstream.api;
 
 import io.github.pandeyayushk.jobstream.config.ApiConfig;
+import io.github.pandeyayushk.jobstream.config.ApiAuthenticationConfig;
 import io.github.pandeyayushk.jobstream.job.Job;
 import io.github.pandeyayushk.jobstream.job.JobId;
 import io.github.pandeyayushk.jobstream.job.JobStatus;
@@ -366,6 +367,95 @@ class ManagementApiIntegrationTest {
         }
     }
 
+    @Test
+    void authenticationProtectsEveryManagementRouteButNotLivenessOrUnknownRoutes() throws Exception {
+        String token = "highEntropyApiToken_0123456789abcdef";
+        Fixture fixture = new Fixture(4096);
+        Job dead = deadJob("protected-dead-job");
+        fixture.repository.save(dead);
+        fixture.deadLetterQueue.jobs.add(dead);
+        try (JobStreamApiServer server = fixture.start(ApiAuthenticationConfig.bearerToken(token))) {
+            List<String[]> protectedRoutes = List.of(
+                    new String[]{"GET", "/metrics", ""},
+                    new String[]{"POST", "/api/v1/jobs", "{bad"},
+                    new String[]{"GET", "/api/v1/jobs/" + dead.id(), ""},
+                    new String[]{"GET", "/api/v1/queues", ""},
+                    new String[]{"GET", "/api/v1/workers", ""},
+                    new String[]{"GET", "/api/v1/dlq", ""},
+                    new String[]{"POST", "/api/v1/dlq/" + dead.id() + "/requeue", "{\"queue\":\"next\"}"}
+            );
+            for (String[] route : protectedRoutes) {
+                for (String authorization : new String[]{null, "Bearer wrong"}) {
+                    HttpResponse<String> response = fixture.send(server, route[0], route[1], route[2],
+                            "application/json", authorization);
+                    assertStatus(response, 401, "UNAUTHORIZED");
+                    assertEquals("Bearer", response.headers().firstValue("WWW-Authenticate").orElseThrow());
+                    assertFalse(response.body().contains(token));
+                }
+            }
+            for (String malformed : new String[]{"", "Basic " + token, "Bearer", "Bearer ", "Bearer a b"}) {
+                assertStatus(fixture.send(server, "GET", "/metrics", null,
+                        "application/json", malformed), 401, "UNAUTHORIZED");
+            }
+            assertStatus(fixture.send(server, "GET", "/metrics?token=" + token, null), 401, "UNAUTHORIZED");
+            assertStatus(fixture.sendWithCookie(server, "/metrics", token), 401, "UNAUTHORIZED");
+            assertStatus(fixture.send(server, "GET", "/api/v1/nope", null), 404, "NOT_FOUND");
+            assertStatus(fixture.send(server, "GET", "/unknown", null), 404, "NOT_FOUND");
+            assertEquals(200, fixture.send(server, "GET", "/health/live", null).statusCode());
+            assertStatus(fixture.send(server, "GET", "/health/ready", null), 401, "UNAUTHORIZED");
+            assertEquals(0, fixture.readinessCalls.get());
+            assertEquals(0, fixture.metrics.snapshot().jobsSubmittedTotal());
+            assertEquals(1, fixture.repository.all().size());
+            assertEquals(1, fixture.deadLetterQueue.jobs.size());
+            assertEquals(0, fixture.repository.lookupCalls.get());
+            assertEquals(0, fixture.queueRegistry.listCalls.get());
+            assertEquals(0, fixture.queue.sizeCalls.get());
+            assertEquals(0, fixture.workerRegistry.listCalls.get());
+            assertEquals(0, fixture.deadLetterQueue.listCalls.get());
+            assertEquals(0, fixture.deadLetterQueue.requeueCalls.get());
+
+            assertEquals(200, fixture.send(server, "GET", "/metrics", null,
+                    "application/json", "Bearer " + token).statusCode());
+            HttpResponse<String> submission = fixture.send(server, "POST", "/api/v1/jobs",
+                    "{\"type\":\"authorized\",\"payload\":{},\"queue\":\"secure\"}",
+                    "application/json", "Bearer " + token);
+            assertEquals(201, submission.statusCode());
+            String createdId = fixture.repository.all().stream()
+                    .filter(job -> job.type().equals("authorized")).findFirst().orElseThrow().id().toString();
+            assertEquals(200, fixture.send(server, "GET", "/api/v1/jobs/" + createdId, null,
+                    "application/json", "Bearer " + token).statusCode());
+            assertEquals(200, fixture.send(server, "GET", "/api/v1/queues", null,
+                    "application/json", "Bearer " + token).statusCode());
+            assertEquals(200, fixture.send(server, "GET", "/api/v1/workers", null,
+                    "application/json", "Bearer " + token).statusCode());
+            assertEquals(200, fixture.send(server, "GET", "/api/v1/dlq", null,
+                    "application/json", "Bearer " + token).statusCode());
+            assertEquals(200, fixture.send(server, "POST", "/api/v1/dlq/" + dead.id() + "/requeue",
+                    "{\"queue\":\"next\"}", "application/json", "Bearer " + token).statusCode());
+            assertEquals(200, fixture.send(server, "GET", "/health/ready", null,
+                    "application/json", "Bearer " + token).statusCode());
+            assertEquals(1, fixture.readinessCalls.get());
+            assertEquals(1, fixture.metrics.snapshot().jobsSubmittedTotal());
+            assertStatus(fixture.send(server, "DELETE", "/api/v1/queues", null,
+                    "application/json", "Bearer " + token), 405, "METHOD_NOT_ALLOWED");
+            assertEquals(200, fixture.send(server, "GET", "/health/live", null).statusCode());
+        }
+    }
+
+    @Test
+    void duplicateAuthorizationHeadersAreRejectedWithoutRedisOrMutation() throws Exception {
+        Fixture fixture = new Fixture(4096);
+        try (JobStreamApiServer server = fixture.start(
+                ApiAuthenticationConfig.bearerToken("duplicateHeaderTestToken_0123456789"))) {
+            HttpResponse<String> response = fixture.sendDuplicateAuthorization(server,
+                    "POST", "/api/v1/jobs", "{\"type\":\"test\",\"payload\":{},\"queue\":\"q\"}",
+                    "Bearer duplicateHeaderTestToken_0123456789", "Bearer other");
+            assertStatus(response, 401, "UNAUTHORIZED");
+            assertEquals(0, fixture.metrics.snapshot().jobsSubmittedTotal());
+            assertTrue(fixture.repository.all().isEmpty());
+        }
+    }
+
     private static Job deadJob(String type) {
         return Job.create(type, Payload.empty())
                 .withStatus(JobStatus.QUEUED)
@@ -403,19 +493,24 @@ class ManagementApiIntegrationTest {
         private final FakeQueue queue = new FakeQueue();
         private final FakeWorkerRegistry workerRegistry = new FakeWorkerRegistry();
         private final FakeDeadLetterQueue deadLetterQueue = new FakeDeadLetterQueue();
+        private final java.util.concurrent.atomic.AtomicInteger readinessCalls = new java.util.concurrent.atomic.AtomicInteger();
         private final int maxBody;
 
         private Fixture(int maxBody) { this.maxBody = maxBody; }
 
         JobStreamApiServer start() {
+            return start(ApiAuthenticationConfig.disabled());
+        }
+
+        JobStreamApiServer start(ApiAuthenticationConfig authenticationConfig) {
             JobStreamApiServer server = new JobStreamApiServer(
                     new ApiConfig("127.0.0.1", 0, maxBody, 2, 16),
-                    () -> { },
+                    readinessCalls::incrementAndGet,
                     JacksonJsonCodec.shared(),
                     new ApiManagementDependencies(
                             new QueueCoordinatorImp(submissionStore, metrics), repository,
                             queueRegistry, queue, workerRegistry, deadLetterQueue, metrics
-                    )
+                    ), authenticationConfig
             );
             server.start();
             return server;
@@ -428,18 +523,47 @@ class ManagementApiIntegrationTest {
 
         HttpResponse<String> send(JobStreamApiServer server, String method, String path, String body, String contentType)
                 throws IOException, InterruptedException {
+            return send(server, method, path, body, contentType, null);
+        }
+
+        HttpResponse<String> send(JobStreamApiServer server, String method, String path, String body,
+                                  String contentType, String authorization)
+                throws IOException, InterruptedException {
             HttpRequest.Builder builder = HttpRequest.newBuilder()
                     .uri(URI.create("http://127.0.0.1:" + server.boundPort() + path))
                     .timeout(Duration.ofSeconds(4));
+            if (authorization != null) builder.header("Authorization", authorization);
             if (body == null) builder.method(method, HttpRequest.BodyPublishers.noBody());
             else builder.header("Content-Type", contentType)
                     .method(method, HttpRequest.BodyPublishers.ofString(body));
             return HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofString());
         }
+
+        HttpResponse<String> sendWithCookie(JobStreamApiServer server, String path, String token)
+                throws IOException, InterruptedException {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create("http://127.0.0.1:" + server.boundPort() + path))
+                    .header("Cookie", "token=" + token)
+                    .timeout(Duration.ofSeconds(4)).GET().build();
+            return HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+        }
+
+        HttpResponse<String> sendDuplicateAuthorization(JobStreamApiServer server, String method, String path,
+                                                        String body, String first, String second)
+                throws IOException, InterruptedException {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create("http://127.0.0.1:" + server.boundPort() + path))
+                    .header("Authorization", first).header("Authorization", second)
+                    .header("Content-Type", "application/json")
+                    .timeout(Duration.ofSeconds(4))
+                    .method(method, HttpRequest.BodyPublishers.ofString(body)).build();
+            return HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+        }
     }
 
     private static final class InMemoryRepository implements JobRepository {
         private final Map<JobId, Job> jobs = new ConcurrentHashMap<>();
+        private final java.util.concurrent.atomic.AtomicInteger lookupCalls = new java.util.concurrent.atomic.AtomicInteger();
         private volatile RuntimeException lookupFailure;
 
         @Override public Job save(Job job) {
@@ -453,6 +577,7 @@ class ManagementApiIntegrationTest {
             return persisted;
         }
         @Override public Optional<Job> findById(JobId id) {
+            lookupCalls.incrementAndGet();
             if (lookupFailure != null) throw lookupFailure;
             return Optional.ofNullable(jobs.get(id));
         }
@@ -478,9 +603,11 @@ class ManagementApiIntegrationTest {
 
     private static final class FakeQueueRegistry implements QueueRegistry {
         private final List<String> names = new CopyOnWriteArrayList<>();
+        private final java.util.concurrent.atomic.AtomicInteger listCalls = new java.util.concurrent.atomic.AtomicInteger();
         private volatile RuntimeException failure;
         @Override public void registerQueue(String queueName) { names.add(queueName); }
         @Override public List<String> listQueues() {
+            listCalls.incrementAndGet();
             if (failure != null) throw failure;
             return names.stream().sorted().toList();
         }
@@ -488,12 +615,14 @@ class ManagementApiIntegrationTest {
 
     private static final class FakeQueue implements JobQueue {
         private final Map<String, Long> depths = new ConcurrentHashMap<>();
+        private final java.util.concurrent.atomic.AtomicInteger sizeCalls = new java.util.concurrent.atomic.AtomicInteger();
         private volatile String failOnName;
         private volatile RuntimeException failure;
         @Override public void enqueue(JobId id, String queueName) { depths.merge(queueName, 1L, Long::sum); }
         @Override public Optional<JobId> dequeue(String queueName, Duration timeout) { return Optional.empty(); }
         @Override public Optional<JobId> dequeueNonBlocking(String queueName) { return Optional.empty(); }
         @Override public long size(String queueName) {
+            sizeCalls.incrementAndGet();
             if (failure != null) throw failure;
             if (queueName.equals(failOnName)) {
                 throw new io.github.pandeyayushk.jobstream.queue.QueueException(
@@ -529,12 +658,16 @@ class ManagementApiIntegrationTest {
 
     private static final class FakeDeadLetterQueue implements DeadLetterQueue {
         private final List<Job> jobs = new CopyOnWriteArrayList<>();
+        private final java.util.concurrent.atomic.AtomicInteger listCalls = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger requeueCalls = new java.util.concurrent.atomic.AtomicInteger();
         @Override public void moveToDeadLetter(Job job, String reason) { jobs.add(job); }
         @Override public List<Job> listDeadJobs(int offset, int limit) {
+            listCalls.incrementAndGet();
             if (offset >= jobs.size()) return List.of();
             return List.copyOf(jobs.subList(offset, Math.min(jobs.size(), offset + limit)));
         }
         @Override public Optional<Job> requeue(JobId id, String queueName) {
+            requeueCalls.incrementAndGet();
             for (Job job : jobs) {
                 if (job.id().equals(id)) {
                     jobs.remove(job);

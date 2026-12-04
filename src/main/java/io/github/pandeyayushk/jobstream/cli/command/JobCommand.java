@@ -14,6 +14,11 @@ import picocli.CommandLine.Parameters;
 import picocli.CommandLine.ParentCommand;
 
 import java.util.Map;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.io.IOException;
+import java.time.Duration;
 import java.util.concurrent.Callable;
 
 @Command(
@@ -59,12 +64,11 @@ public final class JobCommand implements Runnable {
         )
         private String type;
 
-        @Option(
-                names = "--payload",
-                required = true,
-                description = "Job payload as JSON object."
-        )
+        @Option(names = "--payload", description = "Job payload as JSON object (mutually exclusive with --payload-file).")
         private String payloadJson;
+
+        @Option(names = "--payload-file", description = "UTF-8 JSON payload file (mutually exclusive with --payload).")
+        private Path payloadFile;
 
         @Option(
                 names = "--queue",
@@ -73,27 +77,65 @@ public final class JobCommand implements Runnable {
         )
         private String queueName;
 
+        @Option(
+                names = "--priority",
+                defaultValue = "0",
+                description = "Numeric Job priority (higher values run first)."
+        )
+        private Integer priority;
+
+        @Option(
+                names = "--delay-ms",
+                defaultValue = "0",
+                description = "Delay before execution in milliseconds; zero submits immediately."
+        )
+        private Long delayMillis;
+
         @Override
         public Integer call() {
-            Map<String, Object> payloadMap =
-                    parsePayload(payloadJson);
+            Map<String, Object> payloadMap = parsePayload(resolvePayloadJson(payloadJson, payloadFile));
+
+            if (delayMillis < 0) {
+                throw new IllegalArgumentException("--delay-ms cannot be negative");
+            }
 
             Payload payload = Payload.of(payloadMap);
-            Job job = Job.create(type, payload);
+            Job job = Job.create(type, payload).withPriority(priority);
 
             QueueCoordinator queueCoordinator =
                     parent.context().queueCoordinator();
 
-            queueCoordinator.submit(job, queueName);
+            boolean delayed = delayMillis > 0;
+            Job persisted = delayed
+                    ? queueCoordinator.submitDelayed(job, queueName, Duration.ofMillis(delayMillis))
+                    : queueCoordinator.submit(job, queueName);
 
             System.out.println("Job submitted successfully.");
-            System.out.println("Job ID: " + job.id());
+            System.out.println("Job ID: " + persisted.id());
+            System.out.println("Type: " + persisted.type());
             System.out.println("Queue: " + queueName);
+            System.out.println("Priority: " + persisted.priority());
+            System.out.println("Submission mode: " + (delayed ? "delayed" : "immediate"));
+            if (delayed) {
+                System.out.println("Scheduled execution time: " + persisted.scheduledAt().orElseThrow());
+            }
 
             return 0;
         }
 
-        private Map<String, Object> parsePayload(String json) {
+        static String resolvePayloadJson(String json, Path file) {
+            if ((json == null) == (file == null)) {
+                throw new IllegalArgumentException("Specify exactly one of --payload or --payload-file.");
+            }
+            if (file == null) return json;
+            try {
+                return Files.readString(file, StandardCharsets.UTF_8);
+            } catch (IOException failure) {
+                throw new IllegalArgumentException("Unable to read JSON payload file: " + file, failure);
+            }
+        }
+
+        static Map<String, Object> parsePayload(String json) {
             try {
                 return JacksonJsonCodec.shared().decodeObject(json);
             } catch (Exception e) {

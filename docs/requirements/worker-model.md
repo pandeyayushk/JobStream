@@ -1,6 +1,6 @@
 # Worker Model Requirements
 
-Describes the implemented Worker lifecycle, acquisition, execution, and Phase 6 retry integration.
+Describes the production claim-aware Worker lifecycle and the older in-memory retry path retained by direct legacy Worker construction.
 
 ## 1. Acquisition and processing flow
 
@@ -9,15 +9,15 @@ JobQueue -> JobId -> Worker -> JobRepository -> QUEUED Job
 Worker -> ExecutorRegistry -> JobExecutor -> ExecutionResult -> JobRepository
 ```
 
-The queue stores Job IDs only. Worker acquires an ID, loads the authoritative Job, ignores missing or non-`QUEUED` records, persists `PROCESSING`, executes through the registered `JobExecutor`, and persists `COMPLETED` or `FAILED`. Failure reason is recorded in metadata as `failure.reason`.
+The queue stores Job IDs only. Production Worker claims an ID atomically, validates the authoritative Job, moves it to `PROCESSING`, and records a lease/fencing token bound to the source queue. It executes through a registered `JobExecutor`; outcome persistence validates claim ownership. The executor registry is populated by ServiceLoader providers in `worker run`.
 
 Acquisition uses `dequeueNonBlocking()`. If the queue is empty, the acquisition loop waits 50 ms and checks again. This short idle wait lets `Worker.stop()` promptly stop acquisition without leaving a thread in a Redis blocking dequeue. It does not implement retry backoff.
 
-## 2. Retry and failure handling (Phase 6)
+## 2. Retry and failure handling
 
-Worker evaluates `RetryPolicy` after persisting a failed execution. A permitted retry updates the Job to `RETRYING`, then schedules a requeue task on the separate Worker retry scheduler. The processing thread returns to its executor pool immediately and can process another ready Job. At the due time, the scheduler reloads the Job, checks that it is still `RETRYING`, changes it to `QUEUED`, and enqueues its ID. This schedule is in memory only and is not durable across process restarts.
+The production claim-aware Worker evaluates `RetryPolicy` after execution failure. A permitted retry becomes a single fenced Redis disposition that persists `RETRYING`, diagnostics, revision/status indexes, scheduledAt, and scheduler destination indexes atomically. Worker backoff does not occupy a processing thread and survives restart after commit. Scheduler releases the due Job to its priority queue. If the disposition cannot commit, the claim remains recoverable by lease expiry.
 
-When retry is declined or exhausted, Worker sends the failed Job to `DeadLetterQueue`, where it is persisted as `DEAD`. Manual DLQ requeue returns it to `QUEUED` and resets retry count. Phase 8 provides durable delayed scheduling and poller infrastructure, but Worker retry backoff is not connected to `RedisJobScheduler`.
+When retry is declined or exhausted, Worker uses a token-validated terminal disposition to persist `DEAD` and DLQ membership atomically. Manual DLQ requeue returns it to `QUEUED` and resets retry count. Scheduler also performs bounded expired-claim recovery and delayed release. The legacy Worker constructor without a claim store continues to use an in-memory retry timer and is not used by production process composition.
 
 `maxRetries` counts retries after the first execution. A maximum of two retries allows three executions total.
 
@@ -25,7 +25,7 @@ When retry is declined or exhausted, Worker sends the failed Job to `DeadLetterQ
 
 `WorkerId` is UUID-based. `WorkerInfo` contains `WorkerId`, `WorkerStatus`, and `startedAt`. Worker statuses are `STARTING`, `RUNNING`, `STOPPING`, and `STOPPED`.
 
-`WorkerConfig` contains queue name, concurrency, heartbeat interval and TTL, and shutdown timeout. Defaults are `default`, 4, 10 seconds, 30 seconds, and 30 seconds respectively. Each Worker has a single acquisition executor, a fixed processing executor, a semaphore limiting in-flight jobs to configured concurrency, a heartbeat scheduler, and a separate retry scheduler.
+`WorkerConfig` contains queue name, concurrency, heartbeat interval and TTL, claim lease/renewal intervals, and shutdown timeout. Worker has a single acquisition executor, a fixed processing executor, a semaphore limiting in-flight jobs to configured concurrency, a registry heartbeat scheduler, a distinct bounded claim-renewal scheduler, and a retry scheduler for the legacy non-claim path.
 
 ## 4. Registry and Redis resource lifecycle
 
@@ -39,8 +39,8 @@ Redis transactions in `RedisWorkerRegistry` use try-with-resources. Job submissi
 STOPPED -> STARTING -> RUNNING -> STOPPING -> STOPPED
 ```
 
-Shutdown marks `STOPPING`, interrupts/stops acquisition and waits within the configured timeout, allows submitted processing to finish within the timeout, stops retry and heartbeat executors, deregisters the Worker, then marks `STOPPED`. A dequeued ID that cannot be submitted because shutdown raced with acquisition is returned to the queue. The acquisition loop is non-blocking with respect to Redis, supporting deterministic shutdown.
+Shutdown marks `STOPPING`, stops new claims, and drains against one global configured deadline. Registry heartbeat continues during draining. At deadline expiry, unfinished execution receives cooperative interruption; Redis remains open until claim/settlement operations finish, and unfinished claims are left for lease recovery. Cleanup then stops both heartbeat and renewal executors and deregisters the Worker. Arbitrary executor code cannot be forcibly terminated.
 
-## 6. Verified Phase 6 coverage
+## 6. Verified coverage
 
-Worker retry integration tests exercise eventual completion after retry, processing another ready job while retry is delayed, exhausted retries and DLQ routing, manual DLQ requeue, failure diagnostics, invalid retry limits, and missing DLQ jobs. Worker lifecycle and Redis registry tests cover start/stop, processing concurrency, heartbeat, and deregistration.
+Worker tests cover claim renewal and fencing, durable Redis retry/DLQ dispositions, expired-claim recovery, recovery races, processing another ready Job during retry delay, manual DLQ requeue, Worker heartbeat, shutdown, and registry deregistration. Real Redis tests cover the claim and scheduler scripts.

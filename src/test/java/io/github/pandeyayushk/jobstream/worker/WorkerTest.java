@@ -124,6 +124,9 @@ class WorkerTest {
         assertTrue(
                 handled.await(3, TimeUnit.SECONDS)
         );
+        assertTrue(repository.completedJobSaved.await(3, TimeUnit.SECONDS));
+        awaitCondition(() -> metrics.snapshot().jobsCompletedTotal() == 1,
+                Duration.ofSeconds(3), "completion metric was not recorded after persistence");
 
         assertEquals(
                 JobStatus.COMPLETED,
@@ -707,6 +710,15 @@ class WorkerTest {
         );
     }
 
+    private static void awaitCondition(java.util.function.BooleanSupplier condition,
+                                       Duration timeout, String failureMessage) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+            Thread.yield();
+        }
+        assertTrue(condition.getAsBoolean(), failureMessage);
+    }
+
     private Worker createWorker(
             JobQueue queue,
             JobRepository repository,
@@ -851,6 +863,7 @@ class WorkerTest {
         private final CountDownLatch failedJobSaved = new CountDownLatch(1);
         private final CountDownLatch retryingJobSaved = new CountDownLatch(1);
         private final CountDownLatch saveFailure = new CountDownLatch(1);
+        private final CountDownLatch completedJobSaved = new CountDownLatch(1);
         private volatile JobStatus failOnStatus;
 
         @Override
@@ -872,6 +885,9 @@ class WorkerTest {
             }
             if (persisted.status() == JobStatus.RETRYING) {
                 retryingJobSaved.countDown();
+            }
+            if (persisted.status() == JobStatus.COMPLETED) {
+                completedJobSaved.countDown();
             }
             return persisted;
         }

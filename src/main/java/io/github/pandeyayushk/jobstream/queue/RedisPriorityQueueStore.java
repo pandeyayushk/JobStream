@@ -71,8 +71,8 @@ public final class RedisPriorityQueueStore {
             """;
 
     private static final String ENQUEUE_FUNCTION = """
-            local function enqueuePriority(sequence, queue, members, registry, queueName, jobId, priority)
-                redis.call('SADD', registry, queueName)
+            local function enqueuePriority(sequence, queue, members, registry, queueName, jobId, priority, registered)
+                if not registered then redis.call('SADD', registry, queueName) end
                 local existingMember = redis.call('HGET', members, jobId)
                 if existingMember then
                     if redis.call('ZSCORE', queue, existingMember) then
@@ -103,7 +103,7 @@ public final class RedisPriorityQueueStore {
                (queueType ~= 'none' and queueType ~= 'zset') or
                (membersType ~= 'none' and membersType ~= 'hash') or
                (registryType ~= 'none' and registryType ~= 'set') then return redis.error_reply('Priority queue keys have incompatible data types') end
-            return enqueuePriority(KEYS[1], KEYS[2], KEYS[3], KEYS[4], ARGV[2], ARGV[1], tonumber(ARGV[3]))
+            return enqueuePriority(KEYS[1], KEYS[2], KEYS[3], KEYS[4], ARGV[2], ARGV[1], tonumber(ARGV[3]), false)
             """;
 
     private RedisPriorityQueueStore() {

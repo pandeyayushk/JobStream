@@ -1,79 +1,62 @@
 # Project Structure
 
-This is the canonical guide to the implemented Java packages and their responsibilities. Phase 8 priority infrastructure lives in `queue`; scheduling infrastructure lives in `schedule`. There is no `priority` package.
+This guide describes the implemented Java packages and runtime composition. Phase 10 Steps 0–9 are committed; release verification is **PARTIALLY VERIFIED**, not a production-readiness declaration.
 
 ## Repository layout
 
 ```text
 src/main/java/io/github/pandeyayushk/jobstream/
   Main.java
-  cli/           Picocli commands and shared CLI context
-  api/           API errors, management handlers, metrics provider, embedded HTTP server and health/readiness checks
-  config/        ApiConfig, RedisConfig
-  executor/      JobExecutor, ExecutionResult, registry
-  job/           Job, JobId, JobStatus
-  payload/       Payload domain abstraction
-  persistence/   JobRepository and RedisJobRepository
-  queue/         JobQueue, RedisJobQueue, QueueRegistry and RedisQueueRegistry,
-                 priority queue storage, submission coordinator and Redis submission store
-  retry/         retry policies, DeadLetterQueue and RedisDeadLetterQueue
-  schedule/      JobScheduler, RedisJobScheduler, SchedulerPoller,
-                 RedisSchedulerPoller and SchedulerPollResult
-  serialization/ JobSerializer and JacksonJobSerializer
-  worker/        Worker lifecycle, configuration and registry
-
-src/test/java/io/github/pandeyayushk/jobstream/
-  api/ cli/ config/ executor/ job/ payload/ persistence/ queue/
-  retry/ schedule/ serialization/ worker/
+  api/           HTTP server, authentication, health and management handlers, metrics
+  cli/           Picocli commands and process command wiring
+  config/        Redis, API, authentication, and runtime configuration
+  executor/      Executor API, registrations, results, provider contract
+  job/           Immutable Job, JobId, lifecycle statuses
+  payload/       Structured immutable payload
+  persistence/   Job repository and Redis implementation
+  queue/         FIFO priority queue, registry, submission coordination and stores
+  retry/         Retry policies and dead-letter abstractions/implementation
+  schedule/      Durable scheduler, poller, atomic release and claim recovery
+  serialization/ Job serializer and Jackson implementation
+  worker/        Worker lifecycle, fenced claims, registry and runtime composition
 ```
 
-The `api` package implements the JDK HTTP server, health and management routes, and JSON metrics. The `cli` package exposes a packaged `api` subcommand and composes its services through `CliContext`. The command performs legacy queue-registry backfill before opening the listener. Phase 9 is complete; deployment/runtime work remains Phase 10.
+The priority queue implementation lives in `queue`; there is no `priority` package. Runtime and deployment guides are in `docs/guides` and `docs/deployment`.
 
-## Package responsibilities and status
+## Package responsibility and status
 
-| Package | Responsibility and implemented types | Status |
-|---|---|---|
-| `job` | Immutable `Job`, `JobId`, `JobStatus`; priority, optional `scheduledAt`, retry metadata, and persisted revision | Implemented, Phase 1 and Phase 8 domain extension |
-| `payload` | Structured execution payload | Implemented, Phase 1 |
-| `serialization` | `JobSerializer`, `JacksonJobSerializer`; legacy-compatible persisted Job JSON | Implemented, Phase 2 |
-| `persistence` | `JobRepository`, `RedisJobRepository`, revision-aware save and status indexes | Implemented, Phases 2 and 8 concurrency updates |
-| `api` | `ApiException`, `ErrorResponse`, `ReadinessCheck`, `RedisReadinessCheck`, `JobStreamApiServer`, `ApiMetricsProvider`, management handlers | Implemented, Phase 9; runnable through `jobstream api` |
-| `config` | `ApiConfig`, `RedisConfig` | Implemented API and Redis configuration |
-| `queue` | `JobQueue`, `RedisJobQueue`, `RedisPriorityQueueStore`, `QueueRegistry`, `RedisQueueRegistry`, `QueueCoordinator`, `QueueCoordinatorImp`, `JobSubmissionStore`, `RedisJobSubmissionStore` | Implemented, Phases 3 and 8; queue discovery/backfill, Phase 9 |
-| `worker` | Worker acquisition, execution lifecycle, registry and heartbeat | Implemented, Phases 4–5; not wired to durable retry scheduling |
-| `executor` | `JobExecutor`, `ExecutionResult`, executor registry | Implemented, Phase 5 |
-| `retry` | Retry policy and DLQ abstractions/implementation | Implemented, Phase 6; retry delays remain Worker-local and in-memory |
-| `cli` | Picocli operator commands, shared Redis/application context, and API server command | Implemented, Phases 7 and 9; no scheduling or priority submission flags |
-| `schedule` | `JobScheduler`, `RedisJobScheduler`, `SchedulerPoller`, `RedisSchedulerPoller`, `SchedulerPollResult`, `JobSchedulingException` | Infrastructure implemented, Phase 8; no runtime bootstrap |
-| `config` | `RedisConfig` | Implemented; centralized application configuration remains future work |
+| Package | Responsibility | Status |
+| --- | --- | --- |
+| `job`, `payload` | Immutable domain state, priority, schedule metadata and payload | Implemented |
+| `serialization`, `persistence` | Job JSON and revision-aware authoritative persistence | Implemented |
+| `queue` | Redis priority ordering, FIFO ties, duplicate protection, queue discovery/backfill and atomic submission | Implemented |
+| `schedule` | Durable delayed indexes, bounded poller release, persistent cursor and expired-claim recovery | Implemented |
+| `worker` | Fenced claim/lease execution, heartbeat, graceful drain, retry/DLQ disposition | Implemented in `worker run` runtime |
+| `executor` | `JobExecutor`, results, provider and typed registrations | Implemented; application providers are external plugins |
+| `retry` | Retry policy and DLQ behavior | Implemented in production claim path |
+| `api` | JDK HTTP server, bearer auth, health, management endpoints and JSON metrics | Implemented; optional `api` process |
+| `cli` | Submission, inspection, Worker, Scheduler, and API commands | Implemented |
+| `config` | Validated CLI/environment/default runtime configuration | Implemented; no YAML/properties framework |
 
-`RedisPriorityQueueStore` owns the active priority queue's Redis key layout, ordering scripts, duplicate-membership handling, and legacy List migration. `RedisSchedulerPoller` shares that queue storage helper and owns bounded due-candidate progression and atomic release. The `Job` domain package remains independent of Redis and Jackson.
+## Data and ownership
 
-## Data ownership and dependencies
-
-- The serialized Job at `jobstream:job:<jobId>` is authoritative. Status sets, active queues, the DLQ, and scheduler indexes contain JobId references or routing data.
-- `QueueCoordinatorImp` prepares the `QUEUED` Job and delegates submission to `JobSubmissionStore`. `RedisJobSubmissionStore` atomically checks revision, persists the returned Job snapshot, updates status indexes, and inserts the JobId into its priority queue.
-- `RedisJobRepository`, queue submission, scheduling, and DLQ updates use optimistic concurrency when writing Job records. Stale revisions fail rather than replacing newer Job fields.
-- `RedisJobScheduler` owns durable scheduling writes. `RedisSchedulerPoller` reads authoritative Jobs and, in one release script per Job, changes status/revision, updates indexes, removes scheduling references, and inserts into the priority queue.
-- `Worker` consumes through the `JobQueue` abstraction and loads the authoritative Job through the repository. Its existing retry scheduler is still in-memory and is not connected to `RedisJobScheduler`.
+- The serialized Job record is authoritative; queue/scheduler/DLQ/claim indexes store references or routing metadata.
+- `QueueCoordinatorImp` delegates atomic submission to `RedisJobSubmissionStore`, which persists the queued snapshot and inserts its priority reference together.
+- Revision-aware writers reject stale Job snapshots.
+- `RedisSchedulerPoller` reads authoritative Jobs and atomically transitions each due Job, cleans scheduler indexes, and inserts the target priority reference.
+- Worker claims bind source queue identity to a unique fencing token; retry uses the verified source queue and authoritative Job priority.
+- API, Scheduler, and Worker own independent Redis clients in separate processes. Each process has process-local metrics; API metrics do not aggregate Worker counters.
 
 ```text
-cli -> QueueCoordinator -> JobSubmissionStore -> Redis Job + status indexes + priority queue
-worker <- JobQueue <- priority queue
-worker -> JobRepository -> authoritative Job
-
-JobScheduler -> delayed ZSET + target Hash -> SchedulerPoller
-                                   -> atomic release -> priority queue -> Worker
+CLI/API -> coordinator -> atomic persistence + priority queue -> Worker
+Scheduler -> delayed indexes / expired claims -> atomic release or recovery -> priority queue
+Worker -> fenced outcome -> completed, durable retry schedule, or DLQ
 ```
 
-The `api` subcommand owns the application `CliContext` for its process. `CliContext` shares one `ProcessLocalJobMetrics` instance with the submission coordinator, Redis DLQ, and API dependencies. The `Worker` constructor accepts an explicit metrics instance, but no production Worker runtime is composed here. Separate API and Worker processes therefore report independent process-local counters.
+The API performs legacy queue-registry backfill before listening. New queue insertions register names atomically. Startup and deployment behavior are described in [Getting started](../guides/getting-started.md) and [Docker Compose deployment](../deployment/docker-compose.md).
 
-Before starting `JobStreamApiServer`, `CliContext` runs `RedisQueueRegistry.backfillExistingQueues()`. The scan is repeatable; a backfill failure prevents the listener from starting. The shared Redis client uses configured host/port and optional `JOBSTREAM_REDIS_PASSWORD` authentication. `RedisReadinessCheck` uses the same `RedisConfig` through a separate short-lived client.
+## Runtime boundaries
 
-## Deferred Phase 8 integrations
+The packaged JAR's main class remains `JobStreamCli`. `api`, `scheduler`, and `worker run` are separate commands/processes. `worker list` remains the existing inspection command. There is no combined mode and no bundled production executor. Worker requires an application plugin on its classpath.
 
-1. Connecting Worker retry backoff to `RedisJobScheduler`.
-2. Adding delayed and priority submission flags to the CLI.
-3. Production runtime bootstrap and automatic poller lifecycle management.
-
-The CLI API command does not start a Worker or SchedulerPoller. Those runtimes, authenticated deployment controls, and deployment packaging remain Phase 10 or future work.
+Phase 10 release verification remains **PARTIALLY VERIFIED**. See the [Phase 10 guide](../versions/v10-deployment-and-hardening/README.md) for remaining outage drills, scans, and application workload validation.

@@ -1,6 +1,6 @@
 # Retry and Failure Handling Requirements
 
-This document records the Phase 6 retry and dead-letter behavior present in JobStream.
+This document records the original Phase 6 retry policy and DLQ model and the production claim-aware behavior added in Phase 10. Phase 6's local timer remains only for the legacy Worker construction path; `worker run` uses durable retry disposition.
 
 ## 1. Job retry state and semantics
 
@@ -20,19 +20,21 @@ Both built-in retry-capable policies require non-null Job/cause arguments for `s
 
 ## 3. Worker failure and retry flow
 
-Worker persists `FAILED` with `failure.reason` metadata, then evaluates the policy. If retry is allowed and the retry limit is not exhausted, Worker persists `RETRYING` and schedules a task on its separate scheduled retry executor. When due, that task reloads the Job, verifies it remains `RETRYING`, persists `QUEUED`, and enqueues its `JobId`.
+The production claim-aware Worker evaluates the retry policy after execution failure. If retry is allowed and the retry limit is not exhausted, it builds a RETRYING snapshot with updated retry diagnostics and due time, then submits a single token-validated Redis disposition. That operation derives the destination queue from the verified claim record and atomically persists RETRYING, increments revision/status indexes, and writes the existing scheduler ZSET and target Hash. It does not commit an intermediate FAILED snapshot.
 
 ```text
 PROCESSING -> FAILED -> RETRYING -> QUEUED -> PROCESSING
 ```
 
-The processing task does not wait for the delay; another ready Job can use the processing capacity. The retry schedule is in memory and does not survive Worker/JVM restart. Phase 6 does not provide persistent arbitrary delayed scheduling.
+The execution task does not wait for the delay; another ready Job can use the processing capacity. The Scheduler later releases the due Job through its atomic priority-queue release operation. A committed retry survives Worker and Scheduler restarts. If the disposition does not commit, the claim remains subject to lease expiry and bounded Scheduler recovery.
 
-If policy declines retry, attempts are exhausted, or a retry policy/backoff evaluation fails, Worker routes the failed Job to the DLQ:
+If policy declines retry, attempts are exhausted, or retry policy/backoff evaluation fails, Worker submits a token-validated terminal disposition that atomically persists DEAD, updates status indexes, and adds the JobId to the DLQ:
 
 ```text
 PROCESSING -> FAILED -> DEAD -> DLQ
 ```
+
+The older non-claim Worker path still uses its in-memory retry executor; its timers are lost on process restart. Production `WorkerProcessComposition` supplies `RedisJobClaimStore` and uses durable disposition.
 
 ## 4. DeadLetterQueue
 
@@ -42,12 +44,13 @@ PROCESSING -> FAILED -> DEAD -> DLQ
 
 ## 5. Worker acquisition and shutdown
 
-The current Worker acquisition loop uses `dequeueNonBlocking()` and waits 50 ms when the queue is empty. This allows shutdown to stop acquisition without waiting for a Redis blocking dequeue. The idle acquisition wait is separate from retry backoff: retry delays use the Worker retry scheduler and do not block processing threads.
+The production Worker acquisition loop uses nonblocking atomic claims and waits 50 ms when the queue is empty. This allows shutdown to stop acquisition without waiting for a Redis blocking dequeue. The idle acquisition wait is separate from retry backoff; durable retry delays do not block processing threads.
 
 ## 6. Phase boundaries
 
-- **Phase 6:** retry policies and state, in-memory scheduled retry mechanism, failure handling, DLQ, and manual DLQ requeue.
-- **Phase 8 infrastructure:** numeric priority queues, durable delayed scheduling using Redis Sorted Sets (ZSET), revision-safe Job updates, and atomic scheduler release. Connecting Worker retry backoff to this durable scheduler is deferred.
+- **Phase 6:** introduced retry policies/state, the legacy in-memory retry mechanism, failure handling, DLQ, and manual DLQ requeue.
+- **Phase 8:** introduced numeric priority queues, durable delayed scheduling using Redis Sorted Sets (ZSET), revision-safe Job updates, and atomic scheduler release.
+- **Phase 10 Steps 3–5:** production Worker retry is committed atomically to the existing durable scheduler indexes under fenced claim ownership; Scheduler owns due release and expired-claim recovery.
 
 ## 7. Verified Phase 6 coverage
 

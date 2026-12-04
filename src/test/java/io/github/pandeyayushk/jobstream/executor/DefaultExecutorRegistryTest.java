@@ -65,7 +65,7 @@ class DefaultExecutorRegistryTest {
     }
 
     @Test
-    void replacesExistingExecutorForSameJobType() {
+    void rejectsDuplicateExecutorForSameJobType() {
         DefaultExecutorRegistry registry =
                 new DefaultExecutorRegistry();
 
@@ -80,15 +80,12 @@ class DefaultExecutorRegistryTest {
                 firstExecutor
         );
 
-        registry.register(
+        assertThrows(IllegalArgumentException.class, () -> registry.register(
                 "email:send",
                 secondExecutor
-        );
+        ));
 
-        assertSame(
-                secondExecutor,
-                registry.get("email:send").orElseThrow()
-        );
+        assertSame(firstExecutor, registry.get("email:send").orElseThrow());
     }
 
     @Test

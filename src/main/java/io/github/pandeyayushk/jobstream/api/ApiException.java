@@ -27,6 +27,10 @@ public final class ApiException extends RuntimeException {
         return new ApiException(ApiErrorCode.METHOD_NOT_ALLOWED, null);
     }
 
+    public static ApiException unauthorized() {
+        return new ApiException(ApiErrorCode.UNAUTHORIZED, null);
+    }
+
     public static ApiException conflict() {
         return new ApiException(ApiErrorCode.CONFLICT, null);
     }

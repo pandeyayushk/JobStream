@@ -18,7 +18,7 @@ public class RedisJobRepositoryTest {
     @Test
     public void findByIdReturnsJobWhenPresent() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         JacksonJobSerializer serializer = new JacksonJobSerializer();
@@ -56,7 +56,7 @@ public class RedisJobRepositoryTest {
     @Test
     public void findByIdReturnsEmptyWhenJobDoesNotExist() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         JacksonJobSerializer serializer = new JacksonJobSerializer();
@@ -71,7 +71,7 @@ public class RedisJobRepositoryTest {
     @Test
     public void existsReturnsTrueForSavedJobAndFalseForUnknownJobId() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         JacksonJobSerializer serializer = new JacksonJobSerializer();
@@ -97,7 +97,7 @@ public class RedisJobRepositoryTest {
     @Test
     public void findByStatusReturnsAllSavedPendingJobs() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         JacksonJobSerializer serializer = new JacksonJobSerializer();
@@ -137,7 +137,7 @@ public class RedisJobRepositoryTest {
     @Test
     public void saveWithUpdatedStatusUpdatesStatusIndexCleanly() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         JacksonJobSerializer serializer = new JacksonJobSerializer();
@@ -180,7 +180,7 @@ public class RedisJobRepositoryTest {
     @Test
     public void deleteRemovesBothJobRecordAndStatusIndexEntry() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         JacksonJobSerializer serializer = new JacksonJobSerializer();
@@ -214,7 +214,7 @@ public class RedisJobRepositoryTest {
 
     @Test
     public void staleSnapshotCannotOverwriteNewerJobRevision() {
-        RedisClient client = RedisClient.create("redis://localhost:6379");
+        RedisClient client = RedisClient.create(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri());
         JacksonJobSerializer serializer = new JacksonJobSerializer();
         RedisJobRepository repository = new RedisJobRepository(client, serializer);
         Job saved = repository.save(Job.create("Email", Payload.empty()));
@@ -233,7 +233,7 @@ public class RedisJobRepositoryTest {
 
     @Test
     public void payloadRevisionFieldDoesNotConfuseOptimisticVersionCheck() {
-        RedisClient client = RedisClient.create("redis://localhost:6379");
+        RedisClient client = RedisClient.create(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri());
         JacksonJobSerializer serializer = new JacksonJobSerializer();
         RedisJobRepository repository = new RedisJobRepository(client, serializer);
         Job saved = repository.save(

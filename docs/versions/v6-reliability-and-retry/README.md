@@ -1,6 +1,6 @@
 # Phase 6 — Reliability & Retry
 
-**Status: Complete.** This guide records the behavior implemented in the repository; it is not an implementation checklist.
+**Status: Complete.** This guide records the original Phase 6 behavior; later Phase 10 work replaced the production Worker's process-local retry timer with fenced durable retry disposition. The legacy Worker path still retains the timer.
 
 ## 1. Scope
 
@@ -37,7 +37,7 @@ If policy declines, retries are exhausted, or policy/backoff evaluation fails, t
 PROCESSING -> FAILED -> DEAD -> DLQ
 ```
 
-Pending timer tasks are in memory and can be lost on process restart. Phase 6 does not persist arbitrary delayed work or `nextRunAt` timestamps.
+In the original Phase 6 implementation, pending timer tasks were in memory and could be lost on process restart. Production `worker run` now commits retry due time and destination atomically to the existing scheduler indexes under its claim token; the legacy Worker constructor without a claim store continues to use the Phase 6 timer.
 
 The current Worker acquisition loop uses `dequeueNonBlocking()` and waits 50 ms between empty-queue checks. This avoids a Redis blocking dequeue keeping acquisition alive during `Worker.stop()`. This idle acquisition wait is distinct from retry delay, which uses the retry scheduler and does not sleep a processing thread.
 
@@ -66,8 +66,9 @@ The Redis integration tests require a real Redis instance. No test count is stat
 
 ## 8. Phase 6 / Phase 8 responsibility boundary
 
-- **Phase 6 complete:** retry policy, retry state persistence, in-memory scheduled retries, failure handling, DLQ, and manual requeue.
-- **Phase 8 infrastructure implemented:** numeric priority queues, durable delayed scheduling with Redis Sorted Sets (ZSET), revision-safe updates, and atomic poller release. Connecting Worker retry backoff to the durable scheduler remains deferred.
+- **Phase 6 complete:** retry policy, retry state, the original in-memory scheduled retry path, failure handling, DLQ, and manual requeue.
+- **Phase 8 infrastructure implemented:** numeric priority queues, durable delayed scheduling with Redis Sorted Sets (ZSET), revision-safe updates, and atomic poller release.
+- **Phase 10 production integration:** claim-aware durable retry disposition and separately operated Scheduler runtime.
 
 ## 9. Related documents
 

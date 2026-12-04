@@ -38,10 +38,10 @@ class WorkerExecutionIntegrationTest {
     @BeforeEach
     void setUp() {
         client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
-        client.flushDB();
+        io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.clearTestDatabase(client);
 
         JobSerializer serializer =
                 new JacksonJobSerializer();
@@ -88,7 +88,7 @@ class WorkerExecutionIntegrationTest {
             worker.stop();
         }
 
-        client.flushDB();
+        io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.clearTestDatabase(client);
     }
 
     @Test

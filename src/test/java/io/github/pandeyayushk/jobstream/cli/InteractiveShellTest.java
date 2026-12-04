@@ -7,6 +7,7 @@ import io.github.pandeyayushk.jobstream.queue.RedisJobQueue;
 import io.github.pandeyayushk.jobstream.persistence.RedisJobRepository;
 import io.github.pandeyayushk.jobstream.retry.RedisDeadLetterQueue;
 import io.github.pandeyayushk.jobstream.serialization.JacksonJobSerializer;
+import io.github.pandeyayushk.jobstream.testutil.RedisTestSupport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -31,8 +32,8 @@ class InteractiveShellTest {
 
     @BeforeEach
     void setUp() {
-        redis = RedisClient.create("redis://localhost:6379");
-        redis.flushDB();
+        redis = RedisClient.create(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri());
+        io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.clearTestDatabase(redis);
         queue = new RedisJobQueue(redis);
         deadLetterQueue = new RedisDeadLetterQueue(redis, new JacksonJobSerializer());
         originalOut = System.out;
@@ -43,25 +44,30 @@ class InteractiveShellTest {
     @AfterEach
     void tearDown() {
         System.setOut(originalOut);
-        redis.flushDB();
+        io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.clearTestDatabase(redis);
         redis.close();
     }
 
     @Test
     void startupHelpAndEofCloseTheSession() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
         run(cli, "help\n");
 
         String text = output.toString(StandardCharsets.UTF_8);
         assertTrue(text.contains("JOBSTREAM"));
-        assertTrue(text.contains("Connected to Redis at localhost:6379"));
+        assertTrue(text.contains("Connection: Connected"));
+        assertTrue(text.contains("1. Manage Services"));
+        assertTrue(text.contains("2. Submit a Job"));
+        assertTrue(text.contains("7. Configuration and Help"));
+        assertTrue(text.contains("Connected to Redis at "
+                + io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.hostAndPort()));
         assertTrue(text.contains("submit <type> <json>"));
         assertTrue(text.contains("Type 'help'"));
     }
 
     @Test
     void submitsNestedJsonAndRunsSeveralCommandsInOneSession() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
         run(cli,
                 "submit email {\"recipient\":\"test@example.com\",\"metadata\":{\"source\":\"manual test\",\"labels\":[\"a\",\"b\"]},\"quote\":\"say \\\"hello\\\"!\"}\n"
                         + "queue\nworkers\ndlq\nnot-a-command\nsubmit email\nquit\n");
@@ -81,7 +87,7 @@ class InteractiveShellTest {
 
     @Test
     void statusAndNamedQueueShowDetailsAndIds() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
         InteractiveShell shell = new InteractiveShell(cli,
                 new BufferedReader(new StringReader("exit\n")), System.out);
         assertTrue(shell.executeLine("submit task {\"text\":\"with spaces\"}"));
@@ -107,7 +113,7 @@ class InteractiveShellTest {
         Job defaultJob = dead("default requeue");
         Job namedJob = dead("named requeue");
         Job purgeJob = dead("purge this");
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
         InteractiveShell shell = new InteractiveShell(cli,
                 new BufferedReader(new StringReader("yes\n")), System.out);
 
@@ -129,14 +135,14 @@ class InteractiveShellTest {
     @Test
     void declinedPurgeAndMalformedInputReturnToPrompt() {
         dead("keep this");
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
         run(cli, "purge\nno\nstatus\nsubmit task {\"broken\nhelp\nexit\n");
 
         String text = output.toString(StandardCharsets.UTF_8);
         assertTrue(text.contains("Purge cancelled."), text);
         assertTrue(text.contains("Usage: status <id>"), text);
         assertTrue(text.contains("Unclosed quotation mark"), text);
-        assertTrue(text.contains("Available commands:"), text);
+        assertTrue(text.contains("Command shortcuts:"), text);
         assertEquals(1L, deadLetterQueue.size());
     }
 
@@ -147,8 +153,8 @@ class InteractiveShellTest {
         new InteractiveShell(failingCli, new BufferedReader(new StringReader("queue\nhelp\nexit\n")), System.out).run();
 
         String text = output.toString(StandardCharsets.UTF_8);
-        assertTrue(text.contains("Redis connection error:"), text);
-        assertTrue(text.contains("Available commands:"), text);
+        assertTrue(text.contains("Unable to connect to Redis."), text);
+        assertTrue(text.contains("Command shortcuts:"), text);
         assertTrue(text.contains("Goodbye."), text);
     }
 
@@ -165,6 +171,13 @@ class InteractiveShellTest {
 
     private void run(JobStreamCli cli, String input) {
         new InteractiveShell(cli, new BufferedReader(new StringReader(input)), System.out).run();
+    }
+
+    private JobStreamCli newIsolatedCli() {
+        JobStreamCli cli = new JobStreamCli(RedisTestSupport.cliEnvironment());
+        assertEquals(RedisTestSupport.redisHost(), cli.getHost(), "CLI must use the disposable test Redis host");
+        assertEquals(RedisTestSupport.redisPort(), cli.getPort(), "CLI must use the disposable test Redis port");
+        return cli;
     }
 
     private Job dead(String reason) {

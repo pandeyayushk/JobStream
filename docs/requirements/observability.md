@@ -2,7 +2,7 @@
 
 ## Purpose and status
 
-Specify Phase 9 operational metrics and inspection. The five process-local counters, JSON `GET /metrics` endpoint, Redis-backed queue depth gauges, and active-worker gauge are implemented. Worker retry backoff remains process-local, CLI scheduling flags remain absent, and scheduler-poller runtime bootstrap remains deferred from Phase 8.
+Specify Phase 9 operational metrics and inspection. The five process-local counters, JSON `GET /metrics` endpoint, Redis-backed queue depth gauges, and active-worker gauge are implemented. Phase 10 later integrated durable claim-aware Worker retries, CLI scheduling flags, and the independent Scheduler runtime. Counters remain local to each application process.
 
 ## Counters
 
@@ -10,7 +10,7 @@ Counters are process-local, thread-safe, monotonic during one process lifetime, 
 
 | Metric | Increment condition | Semantics |
 |---|---|---|
-| `jobs_submitted_total` | Successful `QueueCoordinator.submit` returns its committed snapshot | Immediate submissions only; failed/conflicted submissions do not count. |
+| `jobs_submitted_total` | Successful immediate `QueueCoordinator.submit` or positive-delay `QueueCoordinator.submitDelayed` returns its committed snapshot | Each successful durable creation counts once; failed/conflicted submissions do not count. Re-enqueue and delayed poller release do not count as submissions. |
 | `jobs_completed_total` | Worker successfully persists `COMPLETED` | Successfully completed Jobs. |
 | `jobs_failed_total` | Worker successfully persists `FAILED` after an execution attempt | Counts failed attempts, including retryable attempts; not terminally failed unique Jobs. |
 | `jobs_retried_total` | Worker successfully persists `RETRYING` after choosing another attempt | Counts retry decisions once; later queue requeue does not add another retry. |
@@ -66,4 +66,4 @@ Worker listing may return ID, stored status, `startedAt`, and active registratio
 
 ## Phase boundary
 
-Phase 9 does not connect Worker retry backoff to durable scheduling, add CLI scheduling flags, or bootstrap a production scheduler poller. Prometheus exposition, durable cluster-wide counters, latency metrics, and richer worker state are deferred.
+At the Phase 9 boundary, Worker retry integration, CLI scheduling flags, and scheduler process bootstrap were deferred. Phase 10 later implemented durable claim-aware retry, the CLI priority/delay flags, and the independent Scheduler runtime. Prometheus exposition, durable cluster-wide counters, latency metrics, and richer worker state remain deferred.
