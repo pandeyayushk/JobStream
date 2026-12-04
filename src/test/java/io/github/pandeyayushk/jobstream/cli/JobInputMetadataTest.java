@@ -44,6 +44,26 @@ class JobInputMetadataTest {
     }
 
     @Test
+    void jobTypeSelectionDistinguishesRegisteredRawCancelledAndInvalid() {
+        JobExecutorRegistration registration = new JobExecutorRegistration("task",
+                ignored -> ExecutionResult.success());
+        List<JobExecutorRegistration> registrations = List.of(registration);
+
+        assertEquals(InteractiveShell.SelectionOutcome.REGISTERED,
+                InteractiveShell.selectionFor("1", registrations).outcome());
+        assertEquals(InteractiveShell.SelectionOutcome.RAW_JSON,
+                InteractiveShell.selectionFor("r", registrations).outcome());
+        assertEquals(InteractiveShell.SelectionOutcome.CANCELLED,
+                InteractiveShell.selectionFor("q", registrations).outcome());
+        assertEquals(InteractiveShell.SelectionOutcome.INVALID,
+                InteractiveShell.selectionFor("not-a-choice", registrations).outcome());
+        assertEquals(InteractiveShell.SelectionOutcome.RAW_JSON,
+                InteractiveShell.selectionFor("m", List.of()).outcome());
+        assertEquals(InteractiveShell.SelectionOutcome.INVALID,
+                InteractiveShell.selectionFor("r", List.of()).outcome());
+    }
+
+    @Test
     void fieldTypesConvertAndValidatePromptValues() {
         assertEquals("hello", InteractiveShell.convertFieldValue(
                 new JobInputField("text", "Text", JobInputType.TEXT, true), "hello"));
@@ -77,7 +97,7 @@ class JobInputMetadataTest {
                                 List.of("email", "sms"), null, "Optional delivery channel")));
         CapturingSubmissionActions submission = new CapturingSubmissionActions(List.of(
                 new JobExecutorRegistration("message.send", ignored -> ExecutionResult.success(), definition)));
-        String input = String.join("\n", "1", "recipient@example.test", "", "", "-2", "1500", "yes", "");
+        String input = String.join("\n", "99", "1", "recipient@example.test", "", "", "-2", "1500", "yes", "");
         InteractiveShell shell = new InteractiveShell(new JobStreamCli("127.0.0.1", 1),
                 new BufferedReader(new StringReader(input)),
                 new PrintStream(bytes, true, StandardCharsets.UTF_8), new FakeRuntimeFactory(), submission);
@@ -91,6 +111,7 @@ class JobInputMetadataTest {
         assertEquals("default", submission.queue);
         assertEquals(Duration.ofMillis(1500), submission.delay);
         assertTrue(bytes.toString(StandardCharsets.UTF_8).contains("Submission preview"));
+        assertTrue(bytes.toString(StandardCharsets.UTF_8).contains("Invalid Job type selection"));
         assertTrue(bytes.toString(StandardCharsets.UTF_8).contains("Job submitted successfully."));
         shell.close();
     }
@@ -103,15 +124,14 @@ class JobInputMetadataTest {
         CapturingSubmissionActions cancelledSubmission = new CapturingSubmissionActions(List.of(
                 new JobExecutorRegistration("task", ignored -> ExecutionResult.success(), definition)));
         InteractiveShell cancelled = new InteractiveShell(new JobStreamCli("127.0.0.1", 1),
-                new BufferedReader(new StringReader(String.join("\n", "1", "ignored", "", "0", "0", "no", ""))),
+                new BufferedReader(new StringReader("q\n")),
                 new PrintStream(cancelledBytes, true, StandardCharsets.UTF_8), new FakeRuntimeFactory(), cancelledSubmission);
         assertTrue(cancelled.executeLine("2"));
         assertEquals(0, cancelledSubmission.submitCalls);
-        assertTrue(cancelledBytes.toString(StandardCharsets.UTF_8).contains("Submission cancelled."));
         cancelled.close();
 
         CapturingSubmissionActions rawSubmission = new CapturingSubmissionActions(List.of());
-        String rawInput = String.join("\n", "manual-task", "{\"nested\":{\"enabled\":true}}", "", "0", "0", "y", "");
+        String rawInput = String.join("\n", "m", "manual-task", "{\"nested\":{\"enabled\":true}}", "", "0", "0", "y", "");
         InteractiveShell raw = new InteractiveShell(new JobStreamCli("127.0.0.1", 1),
                 new BufferedReader(new StringReader(rawInput)),
                 new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8),
@@ -156,7 +176,7 @@ class JobInputMetadataTest {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         FakeRuntimeFactory runtimes = new FakeRuntimeFactory();
         String input = String.join("\n", "1", "3", "batch", "2", "3", "fast",
-                "4", "2", "4", "1", "2", "0", "");
+                "4", "5", "2", "4", "1", "2", "0", "");
         InteractiveShell shell = new InteractiveShell(new JobStreamCli("127.0.0.1", 1),
                 new BufferedReader(new StringReader(input)), new PrintStream(bytes, true, StandardCharsets.UTF_8), runtimes);
 
@@ -167,11 +187,34 @@ class JobInputMetadataTest {
         assertEquals(2, runtimes.workers.size());
         assertEquals(List.of("batch", "fast"), runtimes.workers.stream().map(w -> w.queue()).toList());
         assertEquals(1, runtimes.scheduler.closes);
-        assertTrue(runtimes.workers.stream().allMatch(w -> ((FakeRuntime) w.runtime()).closed));
+        assertTrue(runtimes.workers.stream().allMatch(w -> w.runtime().state() == InteractiveShell.ServiceState.STOPPED));
         String text = bytes.toString(StandardCharsets.UTF_8);
         assertTrue(text.contains("Worker started (id:"));
         assertTrue(text.contains("concurrency=4"));
-        assertTrue(text.contains("Scheduler stopped."));
+        assertTrue(text.contains("Scheduler: RUNNING (this shell)"));
+        assertTrue(text.contains("RUNNING queue=batch, concurrency=2 (this shell)"));
+        assertTrue(text.contains("Scheduler stopped."), text);
+    }
+
+    @Test
+    void serviceListingShowsObservedRuntimeStates() {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        FakeRuntimeFactory runtimes = new FakeRuntimeFactory();
+        runtimes.schedulerStateAfterWorkerStart = InteractiveShell.ServiceState.STOPPED;
+        runtimes.workerStateAfterStart = InteractiveShell.ServiceState.FAILED;
+        String input = String.join("\n", "1", "1", "3", "queue-a", "2", "5", "0", "");
+        InteractiveShell shell = new InteractiveShell(new JobStreamCli("127.0.0.1", 1),
+                new BufferedReader(new StringReader(input)),
+                new PrintStream(bytes, true, StandardCharsets.UTF_8), runtimes);
+
+        assertTrue(shell.executeLine("1"));
+
+        String text = bytes.toString(StandardCharsets.UTF_8);
+        assertTrue(text.contains("Scheduler: STOPPED (this shell)"));
+        assertTrue(text.contains("Worker " + runtimes.workers.getFirst().workerId()
+                + ": FAILED queue=queue-a, concurrency=2 (this shell)"));
+        assertTrue(text.contains("Registered Workers:"));
+        shell.close();
     }
 
     @Test
@@ -194,6 +237,8 @@ class JobInputMetadataTest {
     private static final class FakeRuntimeFactory implements InteractiveShell.RuntimeFactory {
         private FakeRuntime scheduler;
         private int schedulerStarts;
+        private InteractiveShell.ServiceState schedulerStateAfterWorkerStart;
+        private InteractiveShell.ServiceState workerStateAfterStart;
         private final List<InteractiveShell.ManagedWorker> workers = new ArrayList<>();
 
         @Override
@@ -206,6 +251,10 @@ class JobInputMetadataTest {
         @Override
         public InteractiveShell.ManagedWorker startWorker(RuntimeConfig config, String queue, int concurrency) {
             InteractiveShell.ManagedRuntime runtime = new FakeRuntime();
+            if (workerStateAfterStart != null) ((FakeRuntime) runtime).state = workerStateAfterStart;
+            if (scheduler != null && schedulerStateAfterWorkerStart != null) {
+                scheduler.state = schedulerStateAfterWorkerStart;
+            }
             InteractiveShell.ManagedWorker worker = new InteractiveShell.ManagedWorker(runtime,
                     WorkerId.generate(), queue, concurrency);
             workers.add(worker);
@@ -214,11 +263,15 @@ class JobInputMetadataTest {
     }
 
     private static final class FakeRuntime implements InteractiveShell.ManagedRuntime {
-        private boolean closed;
+        private InteractiveShell.ServiceState state = InteractiveShell.ServiceState.RUNNING;
         private int closes;
-        @Override public boolean active() { return !closed; }
-        @Override public boolean stopping() { return false; }
-        @Override public void close() { if (!closed) { closed = true; closes++; } }
+        @Override public InteractiveShell.ServiceState state() { return state; }
+        @Override public void close() {
+            if (state != InteractiveShell.ServiceState.STOPPED) {
+                state = InteractiveShell.ServiceState.STOPPED;
+                closes++;
+            }
+        }
     }
 
     private static final class CapturingSubmissionActions implements InteractiveShell.SubmissionActions {

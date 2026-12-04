@@ -177,6 +177,18 @@ public class Worker {
         return status;
     }
 
+    /** True only while the Worker lifecycle and its required background executors are live. */
+    public boolean runtimeOperational() {
+        if (status != WorkerStatus.RUNNING) return false;
+        return isActive(processingExecutor) && isActive(acquisitionExecutor)
+                && isActive(heartbeatExecutor) && isActive(retryExecutor)
+                && (claimStore == null || isActive(claimRenewalExecutor));
+    }
+
+    private static boolean isActive(ExecutorService executor) {
+        return executor != null && !executor.isShutdown() && !executor.isTerminated();
+    }
+
     public synchronized void start() {
         if (status != WorkerStatus.STOPPED) {
             throw new WorkerException(

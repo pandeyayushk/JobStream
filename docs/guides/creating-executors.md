@@ -27,6 +27,8 @@ public final class ExampleTaskExecutor implements JobExecutor {
 
 Executor instances may be invoked concurrently up to Worker concurrency. Keep handlers stateless or synchronize shared state appropriately. External effects may repeat after a crash, lease expiry, or ambiguous settlement, so use idempotency keys or application-level deduplication where duplicate effects matter. The system provides at-least-once execution semantics, not exactly-once external effects.
 
+Return a success result only after the operation is complete. Return `ExecutionResult.failure(...)` for an ordinary failed attempt; the Worker applies its retry policy and durably schedules another attempt or moves a terminal failure to the DLQ. A Scheduler must be running to release due retries. Do not turn fatal JVM errors into normal Job failures. JobStream fencing protects persisted Job state, but it cannot roll back an external side effect.
+
 ## Provider and service descriptor
 
 Create a `JobExecutorProvider` returning explicit `JobExecutorRegistration` mappings:
@@ -60,6 +62,8 @@ public final class ExampleExecutorProvider implements JobExecutorProvider {
 `JobTypeDefinition` declares the registered type, display name, description, and ordered input fields. `JobInputField` supports `TEXT`, `MULTILINE`, `NUMBER`, `BOOLEAN`, `CHOICE`, and `JSON`; each field has a payload key, display label, required flag, optional string default, help text, and choices for `CHOICE`. The wizard validates required values, numbers, booleans, choices, and JSON before constructing the payload. Existing two-argument `JobExecutorRegistration(jobType, executor)` remains supported and yields no form; the shell then uses raw JSON input.
 
 Metadata is prompt guidance, not a security boundary. Do not declare API keys, passwords, tokens, or other secrets as Job payload fields. Keep application secrets in environment variables or secret files.
+
+When submitting through the Picocli command, a JSON payload may be passed with `--payload`. On Windows PowerShell 5.1, use `--payload-file` to avoid native argument quote conversion; it reads a UTF-8 JSON object. The interactive wizard builds the payload from metadata or explicit raw JSON input.
 
 In the plugin JAR, add this UTF-8 file:
 

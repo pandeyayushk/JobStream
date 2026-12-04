@@ -229,8 +229,9 @@ public final class InteractiveShell implements AutoCloseable {
 
     private void startScheduler() {
         if (managedScheduler != null) {
-            if (managedScheduler.active()) {
-                line("This shell already manages a Scheduler runtime (or is waiting for its current poll to finish).");
+            ServiceState state = managedScheduler.state();
+            if (state == ServiceState.RUNNING || state == ServiceState.STOPPING) {
+                line("This shell already manages a Scheduler runtime (" + state + ").");
                 return;
             }
             managedScheduler = null;
@@ -255,10 +256,15 @@ public final class InteractiveShell implements AutoCloseable {
         ManagedRuntime stopping = managedScheduler;
         try {
             stopping.close();
-            if (!stopping.active()) managedScheduler = null;
-            line("Scheduler stopped.");
+            if (stopping.state() == ServiceState.STOPPED) {
+                managedScheduler = null;
+                line("Scheduler stopped.");
+            } else if (stopping.state() == ServiceState.FAILED) {
+                line("Scheduler terminated after a runtime failure.");
+            } else {
+                line("Scheduler shutdown is still in progress.");
+            }
         } catch (RuntimeException failure) {
-            if (!stopping.active()) managedScheduler = null;
             line("Scheduler shutdown reported: " + CliExecutionExceptionHandler.userMessage(failure));
         }
     }
@@ -274,6 +280,8 @@ public final class InteractiveShell implements AutoCloseable {
     }
 
     private void startWorker(String queue, int concurrency) {
+        managedWorkers.removeIf(worker -> worker.runtime().state() == ServiceState.STOPPED
+                || worker.runtime().state() == ServiceState.FAILED);
         Map<String, String> overrides = Map.of(
                 RuntimeConfigLoader.WORKER_QUEUE, queue,
                 RuntimeConfigLoader.WORKER_CONCURRENCY, Integer.toString(concurrency));
@@ -306,12 +314,13 @@ public final class InteractiveShell implements AutoCloseable {
             line("No shell-managed Worker has that number.");
             return;
         }
-        stopWorker(managedWorkers.remove(index));
+        stopWorker(managedWorkers.get(index));
     }
 
     private void stopWorker(ManagedWorker worker) {
         try {
             worker.runtime().close();
+            managedWorkers.remove(worker);
             line("Worker " + worker.workerId() + " stopped.");
         } catch (RuntimeException failure) {
             line("Worker " + worker.workerId() + " shutdown reported: "
@@ -320,11 +329,18 @@ public final class InteractiveShell implements AutoCloseable {
     }
 
     private void listServices() {
-        if (managedScheduler == null && managedWorkers.isEmpty()) line("No local services are running.");
-        else if (managedScheduler != null) line("Scheduler: "
-                + (managedScheduler.stopping() ? "stopping" : "running")
-                + " (started by this shell)");
-        listWorkers();
+        line("Shell-managed runtimes:");
+        if (managedScheduler == null && managedWorkers.isEmpty()) line("  None.");
+        if (managedScheduler != null) line("  Scheduler: " + managedScheduler.state() + " (this shell)");
+        for (ManagedWorker worker : managedWorkers) {
+            line("  Worker " + worker.workerId() + ": " + worker.runtime().state()
+                    + " queue=" + worker.queue() + ", concurrency=" + worker.concurrency() + " (this shell)");
+        }
+        line("Registered Workers:");
+        try { listWorkers(); }
+        catch (RuntimeException failure) {
+            line("Registered Worker inspection failed: " + CliExecutionExceptionHandler.userMessage(failure));
+        }
     }
 
     private void listManagedWorkers() {
@@ -357,23 +373,25 @@ public final class InteractiveShell implements AutoCloseable {
             registrations = submissionActions.discover();
         } catch (RuntimeException discoveryFailure) {
             registrations = List.of();
-            if (discoveryFailure.getMessage() != null && discoveryFailure.getMessage().contains("No JobExecutorProvider")) {
-                line("No application Job types were discovered. Install a JobExecutorProvider plugin to enable Workers.");
-            } else {
+            if (discoveryFailure.getMessage() == null || !discoveryFailure.getMessage().contains("No JobExecutorProvider")) {
                 line("Executor provider discovery failed (" + discoveryFailure.getClass().getSimpleName() + ").");
             }
-            line("You can still submit a raw Job type and JSON payload; it will wait until a Worker can execute it.");
         }
 
-        JobExecutorRegistration selected = selectRegistration(registrations);
+        if (registrations.isEmpty()) {
+            line("No application Job types were discovered. Install a JobExecutorProvider plugin to enable Workers.");
+        }
+        JobTypeSelection selection = selectRegistration(registrations);
+        if (selection.outcome() == SelectionOutcome.CANCELLED) return;
         String type;
         Map<String, Object> payload;
-        if (selected == null) {
+        if (selection.outcome() == SelectionOutcome.RAW_JSON) {
             type = prompt("Job type (blank cancels): ");
             if (type == null || type.isBlank()) return;
             payload = promptRawPayload();
             if (payload == null) return;
         } else {
+            JobExecutorRegistration selected = selection.registration();
             type = selected.jobType();
             Optional<JobTypeDefinition> definition = selected.inputDefinition();
             if (definition.isPresent()) {
@@ -421,25 +439,44 @@ public final class InteractiveShell implements AutoCloseable {
         line("Status: " + persisted.status());
     }
 
-    private JobExecutorRegistration selectRegistration(List<JobExecutorRegistration> registrations) {
-        if (registrations.isEmpty()) return null;
-        line("Available Job types:");
-        for (int i = 0; i < registrations.size(); i++) {
-            JobExecutorRegistration registration = registrations.get(i);
-            JobTypeDefinition definition = registration.inputDefinition().orElse(null);
-            line("  " + (i + 1) + ". " + registration.jobType()
-                    + (definition == null ? "" : " — " + definition.displayName()
-                    + (definition.description().isBlank() ? "" : " — " + definition.description())));
+    private JobTypeSelection selectRegistration(List<JobExecutorRegistration> registrations) {
+        if (!registrations.isEmpty()) {
+            line("Available Job types:");
+            for (int i = 0; i < registrations.size(); i++) {
+                JobExecutorRegistration registration = registrations.get(i);
+                JobTypeDefinition definition = registration.inputDefinition().orElse(null);
+                line("  " + (i + 1) + ". " + registration.jobType()
+                        + (definition == null ? "" : " - " + definition.displayName()
+                        + (definition.description().isBlank() ? "" : " - " + definition.description())));
+            }
         }
-        String choice = prompt("Select a type number, or R for raw JSON: ");
-        if (choice == null || choice.equalsIgnoreCase("q")) return null;
-        if (choice.equalsIgnoreCase("r")) return null;
-        int index = parsePositiveInt(choice, "Job type selection") - 1;
+        while (true) {
+            String choice = prompt(registrations.isEmpty()
+                    ? "Choose M for manual Job type and JSON, or Q to cancel: "
+                    : "Select a type number, R for raw JSON, or Q to cancel: ");
+            JobTypeSelection selection = selectionFor(choice, registrations);
+            if (selection.outcome() != SelectionOutcome.INVALID) return selection;
+            line("Invalid Job type selection. Choose a listed number, R for raw JSON, or Q to cancel.");
+        }
+    }
+
+    static JobTypeSelection selectionFor(String choice, List<JobExecutorRegistration> registrations) {
+        if (choice == null || choice.isBlank() || choice.equalsIgnoreCase("q")) {
+            return new JobTypeSelection(SelectionOutcome.CANCELLED, null);
+        }
+        if ((!registrations.isEmpty() && choice.equalsIgnoreCase("r"))
+                || (registrations.isEmpty() && choice.equalsIgnoreCase("m"))) {
+            return new JobTypeSelection(SelectionOutcome.RAW_JSON, null);
+        }
+        int index;
+        try { index = Integer.parseInt(choice) - 1; }
+        catch (NumberFormatException invalid) {
+            return new JobTypeSelection(SelectionOutcome.INVALID, null);
+        }
         if (index < 0 || index >= registrations.size()) {
-            line("No Job type has that number.");
-            return null;
+            return new JobTypeSelection(SelectionOutcome.INVALID, null);
         }
-        return registrations.get(index);
+        return new JobTypeSelection(SelectionOutcome.REGISTERED, registrations.get(index));
     }
 
     private Map<String, Object> promptFields(JobTypeDefinition definition) {
@@ -756,9 +793,14 @@ public final class InteractiveShell implements AutoCloseable {
         if (firstFailure != null) line("Shell cleanup reported: " + CliExecutionExceptionHandler.userMessage(firstFailure));
     }
 
+    enum ServiceState { STARTING, RUNNING, STOPPING, STOPPED, FAILED }
+
+    enum SelectionOutcome { REGISTERED, RAW_JSON, CANCELLED, INVALID }
+
+    record JobTypeSelection(SelectionOutcome outcome, JobExecutorRegistration registration) { }
+
     interface ManagedRuntime extends AutoCloseable {
-        boolean active();
-        boolean stopping();
+        ServiceState state();
         @Override void close();
     }
 
@@ -785,8 +827,12 @@ public final class InteractiveShell implements AutoCloseable {
                 SchedulerRuntime runtime = new SchedulerRuntime(composition, composition.poller(), config.scheduler(), wait);
                 runtime.start();
                 return new ManagedRuntime() {
-                    @Override public boolean active() { return !runtime.isTerminated(); }
-                    @Override public boolean stopping() { return runtime.isStopRequested(); }
+                    @Override public ServiceState state() {
+                        if (!runtime.isTerminated()) {
+                            return runtime.isStopRequested() ? ServiceState.STOPPING : ServiceState.RUNNING;
+                        }
+                        return runtime.failed() ? ServiceState.FAILED : ServiceState.STOPPED;
+                    }
                     @Override public void close() { runtime.close(); }
                 };
             } catch (RuntimeException | Error failure) {
@@ -804,9 +850,27 @@ public final class InteractiveShell implements AutoCloseable {
                 WorkerId id = composition.workerId();
                 ManagedRuntime handle = new ManagedRuntime() {
                     private volatile boolean stopped;
-                    @Override public boolean active() { return !stopped; }
-                    @Override public boolean stopping() { return false; }
-                    @Override public void close() { if (!stopped) { stopped = true; runtime.close(); } }
+                    private volatile boolean failed;
+                    @Override public ServiceState state() {
+                        if (failed) return ServiceState.FAILED;
+                        return switch (composition.worker().status()) {
+                            case STARTING -> ServiceState.STARTING;
+                            case RUNNING -> composition.worker().runtimeOperational()
+                                    ? ServiceState.RUNNING : ServiceState.FAILED;
+                            case STOPPING -> ServiceState.STOPPING;
+                            case STOPPED -> ServiceState.STOPPED;
+                        };
+                    }
+                    @Override public void close() {
+                        if (stopped) return;
+                        try {
+                            runtime.close();
+                            stopped = true;
+                        } catch (RuntimeException failure) {
+                            failed = true;
+                            throw failure;
+                        }
+                    }
                 };
                 return new ManagedWorker(handle, id, queue, concurrency);
             } catch (RuntimeException | Error failure) {

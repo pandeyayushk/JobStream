@@ -1,6 +1,6 @@
 # System Overview
 
-JobStream is a Java 21 Redis-backed distributed job queue. The implementation includes numeric priority queues, durable delayed scheduling, fenced Worker claims and retries, an optional authenticated HTTP API, independent process runtimes, and a Docker Compose deployment. Phase 10 Steps 0–9 are committed; the release gate remains **PARTIALLY VERIFIED**. See the [Phase 10 guide](../versions/v10-deployment-and-hardening/README.md) for verified and outstanding checks.
+JobStream is a Java 21 Redis-backed distributed job queue. It includes numeric priority queues, durable delayed scheduling, fenced Worker claims and retries, an optional authenticated HTTP API, independent process runtimes, and a Docker Compose deployment. The core engine and CLI provide these capabilities; environment-specific release validation and an application-owned production executor remain outside the core. See the [deployment guide](../deployment/docker-compose.md) for operational constraints.
 
 ## Implemented subsystems
 
@@ -55,4 +55,4 @@ Claims bind source queue identity to unique fencing tokens. Renewal and disposit
 
 ## Limitations and release status
 
-There is no production application-specific executor in this repository. A Worker requires a separately built provider plugin. Process-local metrics are not cluster-wide. The final release gate is **PARTIALLY VERIFIED**; see the Phase 10 guide for outstanding vulnerability, interruption, and application workload verification. The system is not declared production-ready.
+There is no production application-specific executor in this repository. A Worker requires a separately built provider plugin. Process-local metrics are not cluster-wide. Deployment validation is environment-specific; complete target-environment failure drills and vulnerability assessment before relying on a deployment. JobStream does not claim universal production readiness.

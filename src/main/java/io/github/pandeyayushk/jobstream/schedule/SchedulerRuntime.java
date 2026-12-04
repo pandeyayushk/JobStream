@@ -30,7 +30,7 @@ public final class SchedulerRuntime implements AutoCloseable {
     private final Object lifecycleLock = new Object();
     private Thread thread;
     private boolean started;
-    private Throwable terminationFailure;
+    private volatile Throwable terminationFailure;
 
     public SchedulerRuntime(AutoCloseable composition, SchedulerPoller poller,
                             SchedulerRuntimeConfig config, Duration shutdownWait) {
@@ -105,6 +105,11 @@ public final class SchedulerRuntime implements AutoCloseable {
 
     public boolean isStopRequested() {
         return stopRequested.get();
+    }
+
+    /** Indicates whether the loop ended because of an unrecoverable runtime failure. */
+    public boolean failed() {
+        return terminationFailure != null;
     }
 
     @Override

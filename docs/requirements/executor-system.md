@@ -20,7 +20,7 @@ META-INF/services/io.github.pandeyayushk.jobstream.executor.JobExecutorProvider
 
 The descriptor contains the fully qualified provider class name. `WorkerProcessComposition` uses Java `ServiceLoader`, rejects missing/empty providers and duplicate job types, and does not install a placeholder executor. See [Creating executors](../guides/creating-executors.md) for a complete example and classpath commands.
 
-Registrations may include an optional `JobTypeDefinition` with a display name, description, and ordered `JobInputField` values for the interactive submit wizard. Field types are `TEXT`, `MULTILINE`, `NUMBER`, `BOOLEAN`, `CHOICE`, and `JSON`. The original two-argument registration constructor remains supported; providers without metadata continue to use raw JSON submission. Metadata is form guidance and must not contain secret settings.
+Registrations may include an optional `JobTypeDefinition` with a display name, description, and ordered `JobInputField` values for the interactive submit wizard. Each field declares its payload key, label, type, required/optional setting, optional default/help text, and choices for `CHOICE`. Types are `TEXT`, `MULTILINE`, `NUMBER`, `BOOLEAN`, `CHOICE`, and `JSON`. The original two-argument registration constructor remains supported; providers without metadata continue to use raw JSON submission. The wizard prompts for raw JSON only after explicit raw/manual selection. Metadata is form guidance and must not contain secret settings.
 
 ## Concurrency and delivery
 
