@@ -9,6 +9,7 @@ import io.github.pandeyayushk.jobstream.queue.RedisJobQueue;
 import io.github.pandeyayushk.jobstream.queue.RedisPriorityQueueStore;
 import io.github.pandeyayushk.jobstream.queue.RedisJobSubmissionStore;
 import io.github.pandeyayushk.jobstream.serialization.JacksonJobSerializer;
+import io.github.pandeyayushk.jobstream.testutil.RedisTestSupport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -100,7 +101,7 @@ class JobCommandIntegrationTest {
 
     @Test
     void submitsJobSuccessfully() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
 
         int exitCode = executeSubmit(cli,
                 "job",
@@ -142,7 +143,7 @@ class JobCommandIntegrationTest {
 
     @Test
     void submitsJobToSpecifiedQueue() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
 
         int exitCode = executeSubmit(cli,
                 "job",
@@ -166,7 +167,7 @@ class JobCommandIntegrationTest {
 
     @Test
     void statusDisplaysStoredJob() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
 
         int submitExitCode = executeSubmit(cli,
                 "job",
@@ -204,7 +205,7 @@ class JobCommandIntegrationTest {
 
     @Test
     void submitsWithPriorityAndDelayedModeWithoutPrintingPayload() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
         int exitCode = executeSubmit(cli,
                 "job", "submit", "--type", "email:send", "--payload", "{\"secret\":\"private-value\"}",
                 "--queue", uniqueQueue, "--priority", "-12", "--delay-ms", "60000");
@@ -226,7 +227,7 @@ class JobCommandIntegrationTest {
 
     @Test
     void zeroDelayUsesImmediatePathAndPersistsPositivePriority() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
         int exitCode = executeSubmit(cli,
                 "job", "submit", "--type", "task", "--payload", "{}", "--queue", uniqueQueue,
                 "--priority", "2147483647", "--delay-ms", "0");
@@ -245,7 +246,7 @@ class JobCommandIntegrationTest {
 
     @Test
     void rejectsNegativeDelayAndMalformedOrOutOfRangeNumericOptions() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
         for (String[] args : List.of(
                 new String[]{"--delay-ms", "-1"},
                 new String[]{"--priority", "nope"},
@@ -266,7 +267,7 @@ class JobCommandIntegrationTest {
 
     @Test
     void submitHelpDocumentsPriorityAndDelayOptions() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
         int exitCode = JobStreamCli.createCommandLine(cli).execute("job", "submit", "--help");
         assertEquals(0, exitCode);
         assertTrue(output.toString().contains("--priority"));
@@ -275,7 +276,7 @@ class JobCommandIntegrationTest {
 
     @Test
     void rejectsInvalidJsonPayload() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
 
         int exitCode = JobStreamCli.createCommandLine(cli).execute(
                 "job",
@@ -299,7 +300,7 @@ class JobCommandIntegrationTest {
 
     @Test
     void rejectsMissingJobType() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
 
         int exitCode = JobStreamCli.createCommandLine(cli).execute(
                 "job",
@@ -314,7 +315,7 @@ class JobCommandIntegrationTest {
 
     @Test
     void rejectsMissingPayload() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
 
         int exitCode = JobStreamCli.createCommandLine(cli).execute(
                 "job",
@@ -329,7 +330,7 @@ class JobCommandIntegrationTest {
 
     @Test
     void rejectsUnknownJobId() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
 
         String unknownJobId =
                 "00000000-0000-0000-0000-000000000001";
@@ -355,7 +356,7 @@ class JobCommandIntegrationTest {
 
     @Test
     void rejectsInvalidJobId() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
 
         int exitCode = JobStreamCli.createCommandLine(cli).execute(
                 "job",
@@ -382,6 +383,13 @@ class JobCommandIntegrationTest {
         );
 
         return matcher.group(1);
+    }
+
+    private JobStreamCli newIsolatedCli() {
+        JobStreamCli cli = new JobStreamCli(RedisTestSupport.cliEnvironment());
+        assertEquals(RedisTestSupport.redisHost(), cli.getHost(), "CLI must use the disposable test Redis host");
+        assertEquals(RedisTestSupport.redisPort(), cli.getPort(), "CLI must use the disposable test Redis port");
+        return cli;
     }
 
     private int executeSubmit(JobStreamCli cli, String... args) {

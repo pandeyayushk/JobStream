@@ -3,6 +3,7 @@ package io.github.pandeyayushk.jobstream.cli.command;
 import io.github.pandeyayushk.jobstream.cli.JobStreamCli;
 import io.github.pandeyayushk.jobstream.job.JobId;
 import io.github.pandeyayushk.jobstream.queue.RedisJobQueue;
+import io.github.pandeyayushk.jobstream.testutil.RedisTestSupport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -51,7 +52,7 @@ class QueueCommandIntegrationTest {
 
     @Test
     void reportsEmptyQueueSize() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
 
         int exitCode = JobStreamCli.createCommandLine(cli).execute(
                 "queue",
@@ -69,7 +70,7 @@ class QueueCommandIntegrationTest {
 
     @Test
     void reportsQueueSizeAfterSubmissions() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
 
         submitJob(cli, "emails");
         submitJob(cli, "emails");
@@ -92,7 +93,7 @@ class QueueCommandIntegrationTest {
 
     @Test
     void peeksEmptyQueueWithoutError() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
 
         int exitCode = JobStreamCli.createCommandLine(cli).execute(
                 "queue",
@@ -110,7 +111,7 @@ class QueueCommandIntegrationTest {
 
     @Test
     void peeksPopulatedQueueInFifoOrder() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
 
         String first = submitJob(cli, "default");
         String second = submitJob(cli, "default");
@@ -143,7 +144,7 @@ class QueueCommandIntegrationTest {
 
     @Test
     void peekDoesNotRemoveJobs() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
 
         String jobId = submitJob(cli, "default");
         output.reset();
@@ -167,7 +168,7 @@ class QueueCommandIntegrationTest {
 
     @Test
     void rejectsMissingQueueNameForSize() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
 
         int exitCode = JobStreamCli.createCommandLine(cli).execute(
                 "queue",
@@ -183,7 +184,7 @@ class QueueCommandIntegrationTest {
 
     @Test
     void rejectsMissingQueueNameForPeek() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
 
         int exitCode = JobStreamCli.createCommandLine(cli).execute(
                 "queue",
@@ -197,7 +198,7 @@ class QueueCommandIntegrationTest {
 
     @Test
     void rejectsNegativePeekLimit() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
 
         int exitCode = JobStreamCli.createCommandLine(cli).execute(
                 "queue",
@@ -227,6 +228,13 @@ class QueueCommandIntegrationTest {
         );
         assertEquals(0, exitCode);
         return extractJobId(output.toString());
+    }
+
+    private JobStreamCli newIsolatedCli() {
+        JobStreamCli cli = new JobStreamCli(RedisTestSupport.cliEnvironment());
+        assertEquals(RedisTestSupport.redisHost(), cli.getHost(), "CLI must use the disposable test Redis host");
+        assertEquals(RedisTestSupport.redisPort(), cli.getPort(), "CLI must use the disposable test Redis port");
+        return cli;
     }
 
     private String extractJobId(String text) {

@@ -7,6 +7,7 @@ import io.github.pandeyayushk.jobstream.queue.RedisJobQueue;
 import io.github.pandeyayushk.jobstream.persistence.RedisJobRepository;
 import io.github.pandeyayushk.jobstream.retry.RedisDeadLetterQueue;
 import io.github.pandeyayushk.jobstream.serialization.JacksonJobSerializer;
+import io.github.pandeyayushk.jobstream.testutil.RedisTestSupport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -49,7 +50,7 @@ class InteractiveShellTest {
 
     @Test
     void startupHelpAndEofCloseTheSession() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
         run(cli, "help\n");
 
         String text = output.toString(StandardCharsets.UTF_8);
@@ -62,7 +63,7 @@ class InteractiveShellTest {
 
     @Test
     void submitsNestedJsonAndRunsSeveralCommandsInOneSession() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
         run(cli,
                 "submit email {\"recipient\":\"test@example.com\",\"metadata\":{\"source\":\"manual test\",\"labels\":[\"a\",\"b\"]},\"quote\":\"say \\\"hello\\\"!\"}\n"
                         + "queue\nworkers\ndlq\nnot-a-command\nsubmit email\nquit\n");
@@ -82,7 +83,7 @@ class InteractiveShellTest {
 
     @Test
     void statusAndNamedQueueShowDetailsAndIds() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
         InteractiveShell shell = new InteractiveShell(cli,
                 new BufferedReader(new StringReader("exit\n")), System.out);
         assertTrue(shell.executeLine("submit task {\"text\":\"with spaces\"}"));
@@ -108,7 +109,7 @@ class InteractiveShellTest {
         Job defaultJob = dead("default requeue");
         Job namedJob = dead("named requeue");
         Job purgeJob = dead("purge this");
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
         InteractiveShell shell = new InteractiveShell(cli,
                 new BufferedReader(new StringReader("yes\n")), System.out);
 
@@ -130,7 +131,7 @@ class InteractiveShellTest {
     @Test
     void declinedPurgeAndMalformedInputReturnToPrompt() {
         dead("keep this");
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = newIsolatedCli();
         run(cli, "purge\nno\nstatus\nsubmit task {\"broken\nhelp\nexit\n");
 
         String text = output.toString(StandardCharsets.UTF_8);
@@ -166,6 +167,13 @@ class InteractiveShellTest {
 
     private void run(JobStreamCli cli, String input) {
         new InteractiveShell(cli, new BufferedReader(new StringReader(input)), System.out).run();
+    }
+
+    private JobStreamCli newIsolatedCli() {
+        JobStreamCli cli = new JobStreamCli(RedisTestSupport.cliEnvironment());
+        assertEquals(RedisTestSupport.redisHost(), cli.getHost(), "CLI must use the disposable test Redis host");
+        assertEquals(RedisTestSupport.redisPort(), cli.getPort(), "CLI must use the disposable test Redis port");
+        return cli;
     }
 
     private Job dead(String reason) {

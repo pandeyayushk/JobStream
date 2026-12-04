@@ -1,12 +1,16 @@
 package io.github.pandeyayushk.jobstream.testutil;
 
+import io.github.pandeyayushk.jobstream.cli.JobStreamCli;
+import io.github.pandeyayushk.jobstream.config.RuntimeConfigLoader;
 import redis.clients.jedis.RedisClient;
 import redis.clients.jedis.params.ScanParams;
 import redis.clients.jedis.resps.ScanResult;
 
 import java.net.InetAddress;
 import java.net.URI;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Helpers for explicitly configured, disposable Redis integration-test services. */
 public final class RedisTestSupport {
@@ -52,6 +56,17 @@ public final class RedisTestSupport {
     public static String hostAndPort() {
         URI uri = URI.create(redisUri());
         return uri.getHost() + ":" + uri.getPort();
+    }
+
+    /**
+     * Copies the process environment while pinning CLI Redis settings to the
+     * explicitly configured disposable integration-test Redis instance.
+     */
+    public static Map<String, String> cliEnvironment() {
+        Map<String, String> environment = new HashMap<>(System.getenv());
+        environment.put(RuntimeConfigLoader.REDIS_HOST, redisHost());
+        environment.put(RuntimeConfigLoader.REDIS_PORT, Integer.toString(redisPort()));
+        return Map.copyOf(environment);
     }
 
     /** Deletes keys from the explicitly configured disposable test database without FLUSHDB. */
