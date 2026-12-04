@@ -18,7 +18,7 @@ class JobStreamCliTest {
     void usesDefaultRedisConfiguration() {
         JobStreamCli cli = new JobStreamCli(java.util.Map.of());
 
-        int exitCode = JobStreamCli.createCommandLine(cli).execute();
+        int exitCode = createCommandLine(cli).execute();
 
         assertEquals(0, exitCode);
         assertEquals("localhost", cli.getHost());
@@ -29,7 +29,7 @@ class JobStreamCliTest {
     void parsesCustomRedisConfiguration() {
         JobStreamCli cli = new JobStreamCli();
 
-        int exitCode = JobStreamCli.createCommandLine(cli).execute(
+        int exitCode = createCommandLine(cli).execute(
                 "--host", "redis.example.com",
                 "--port", "6380"
         );
@@ -43,7 +43,7 @@ class JobStreamCliTest {
     void acceptsRuntimeSettingsAsPicocliOverridesAndPreservesWorkerCommands() {
         JobStreamCli cli = new JobStreamCli();
 
-        int exitCode = JobStreamCli.createCommandLine(cli).execute(
+        int exitCode = createCommandLine(cli).execute(
                 "--host", "cli-redis",
                 "--port", "6382",
                 "--redis-command-timeout-ms", "1500",
@@ -63,9 +63,9 @@ class JobStreamCliTest {
         assertEquals(java.time.Duration.ofSeconds(45), cli.runtimeConfig().worker().shutdownTimeout());
         assertEquals(java.time.Duration.ofMillis(500), cli.runtimeConfig().scheduler().pollInterval());
         assertEquals(32, cli.runtimeConfig().scheduler().batchSize());
-        assertTrue(JobStreamCli.createCommandLine(new JobStreamCli()).getSubcommands()
+        assertTrue(createCommandLine(new JobStreamCli()).getSubcommands()
                 .get("worker").getCommandSpec().subcommands().containsKey("list"));
-        assertTrue(JobStreamCli.createCommandLine(new JobStreamCli()).getSubcommands()
+        assertTrue(createCommandLine(new JobStreamCli()).getSubcommands()
                 .get("worker").getCommandSpec().subcommands().containsKey("run"));
     }
 
@@ -73,7 +73,7 @@ class JobStreamCliTest {
     void supportsHelpOptionWithoutConnectingToRedis() {
         JobStreamCli cli = new JobStreamCli();
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        CommandLine commandLine = JobStreamCli.createCommandLine(cli);
+        CommandLine commandLine = createCommandLine(cli);
         commandLine.setOut(new PrintWriter(out, true));
 
         int exitCode = commandLine.execute("--help");
@@ -93,7 +93,7 @@ class JobStreamCliTest {
     void supportsVersionOptionWithoutConnectingToRedis() {
         JobStreamCli cli = new JobStreamCli();
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        CommandLine commandLine = JobStreamCli.createCommandLine(cli);
+        CommandLine commandLine = createCommandLine(cli);
         commandLine.setOut(new PrintWriter(out, true));
 
         int exitCode = commandLine.execute("--version");
@@ -126,7 +126,7 @@ class JobStreamCliTest {
     void rejectsUnknownOption() {
         JobStreamCli cli = new JobStreamCli();
         ByteArrayOutputStream err = new ByteArrayOutputStream();
-        CommandLine commandLine = JobStreamCli.createCommandLine(cli);
+        CommandLine commandLine = createCommandLine(cli);
         commandLine.setErr(new PrintWriter(err, true));
 
         int exitCode = commandLine.execute("--unknown");
@@ -139,7 +139,7 @@ class JobStreamCliTest {
     void rejectsUnknownCommand() {
         JobStreamCli cli = new JobStreamCli();
         ByteArrayOutputStream err = new ByteArrayOutputStream();
-        CommandLine commandLine = JobStreamCli.createCommandLine(cli);
+        CommandLine commandLine = createCommandLine(cli);
         commandLine.setErr(new PrintWriter(err, true));
 
         int exitCode = commandLine.execute("not-a-command");
@@ -152,7 +152,7 @@ class JobStreamCliTest {
     void rejectsInvalidPortValue() {
         JobStreamCli cli = new JobStreamCli();
         ByteArrayOutputStream err = new ByteArrayOutputStream();
-        CommandLine commandLine = JobStreamCli.createCommandLine(cli);
+        CommandLine commandLine = createCommandLine(cli);
         commandLine.setErr(new PrintWriter(err, true));
 
         int exitCode = commandLine.execute("--port", "not-a-number");
@@ -165,7 +165,7 @@ class JobStreamCliTest {
     void exposesCliContext() {
         JobStreamCli cli = new JobStreamCli();
 
-        JobStreamCli.createCommandLine(cli).execute();
+        createCommandLine(cli).execute();
 
         assertNotNull(cli.context());
         cli.close();
@@ -174,7 +174,7 @@ class JobStreamCliTest {
     private static void assertSubcommandHelp(String command, String... expected) {
         JobStreamCli cli = new JobStreamCli();
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        CommandLine commandLine = JobStreamCli.createCommandLine(cli);
+        CommandLine commandLine = createCommandLine(cli);
         commandLine.setOut(new PrintWriter(out, true));
 
         int exitCode = commandLine.execute(command, "--help");
@@ -184,5 +184,13 @@ class JobStreamCliTest {
         for (String token : expected) {
             assertTrue(help.contains(token), () -> help + " missing " + token);
         }
+    }
+
+    private static CommandLine createCommandLine(JobStreamCli cli) {
+        CommandLine commandLine = JobStreamCli.createCommandLine(cli);
+        // Picocli lazily wraps process streams; some test runners expose null streams.
+        commandLine.setOut(new PrintWriter(new ByteArrayOutputStream(), true));
+        commandLine.setErr(new PrintWriter(new ByteArrayOutputStream(), true));
+        return commandLine;
     }
 }

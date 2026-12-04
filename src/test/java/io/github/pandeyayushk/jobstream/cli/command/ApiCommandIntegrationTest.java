@@ -10,12 +10,15 @@ import org.junit.jupiter.api.Test;
 import picocli.CommandLine;
 import redis.clients.jedis.RedisClient;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintWriter;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -92,18 +95,23 @@ class ApiCommandIntegrationTest {
     @Test
     void apiCommandStartsRemoteOnlyWithTokenAndExplicitOptIn() throws Exception {
         String token = "testRemoteBearerToken_1234567890";
+        String redisHost = io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost();
+        int redisPort = io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort();
         JobStreamCli cli = new JobStreamCli(java.util.Map.of(
                 "JOBSTREAM_API_AUTH_TOKEN", token));
         CommandLine commandLine = JobStreamCli.createCommandLine(cli);
+        ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+        ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+        commandLine.setOut(new PrintWriter(stdout, true));
+        commandLine.setErr(new PrintWriter(stderr, true));
         ApiCommand command = (ApiCommand) commandLine.getSubcommands().get("api").getCommand();
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
             Future<Integer> result = executor.submit(() -> commandLine.execute(
-                    "--host", "localhost", "--port",
-                    Integer.toString(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort()),
+                    "--host", redisHost, "--port", Integer.toString(redisPort),
                     "api", "--bind-address", "0.0.0.0",
                     "--api-port", "0", "--allow-remote"));
-            assertTrue(command.awaitStarted(10, TimeUnit.SECONDS));
+            assertApiStarted(command, result, stdout, stderr);
             int port = command.currentBoundPort();
             HttpResponse<String> rejected = HttpClient.newHttpClient().send(
                     HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/metrics"))
@@ -127,17 +135,23 @@ class ApiCommandIntegrationTest {
 
     @Test
     void commandStartsConfiguredLoopbackServerAndClosesOnStop() throws Exception {
+        String redisHost = io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost();
+        int redisPort = io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort();
         JobStreamCli cli = new JobStreamCli();
         CommandLine commandLine = JobStreamCli.createCommandLine(cli);
+        ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+        ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+        commandLine.setOut(new PrintWriter(stdout, true));
+        commandLine.setErr(new PrintWriter(stderr, true));
         ApiCommand command = (ApiCommand) commandLine.getSubcommands().get("api").getCommand();
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
             Future<Integer> result = executor.submit(
-                    () -> commandLine.execute("--host", "localhost", "--port",
-                            Integer.toString(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort()), "api",
+                    () -> commandLine.execute("--host", redisHost, "--port",
+                            Integer.toString(redisPort), "api",
                             "--bind-address", "127.0.0.1", "--api-port", "0")
             );
-            assertTrue(command.awaitStarted(10, TimeUnit.SECONDS), "API command did not start");
+            assertApiStarted(command, result, stdout, stderr);
             int port = command.currentBoundPort();
             HttpResponse<String> live = HttpClient.newHttpClient().send(
                     HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/health/live"))
@@ -216,5 +230,22 @@ class ApiCommandIntegrationTest {
         server.close();
 
         assertThrows(IllegalStateException.class, server::boundPort);
+    }
+
+    private static void assertApiStarted(ApiCommand command, Future<Integer> commandResult,
+                                         ByteArrayOutputStream stdout, ByteArrayOutputStream stderr)
+            throws Exception {
+        if (command.awaitStarted(10, TimeUnit.SECONDS)) return;
+
+        String resultDescription = "still running without reporting startup";
+        if (commandResult.isDone()) {
+            try {
+                resultDescription = "exited with code " + commandResult.get();
+            } catch (ExecutionException failure) {
+                resultDescription = "failed with " + failure.getCause();
+            }
+        }
+        throw new AssertionError("API command did not start: " + resultDescription
+                + "; stdout=" + stdout + "; stderr=" + stderr);
     }
 }
