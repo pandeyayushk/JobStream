@@ -127,6 +127,45 @@ docker run --rm -v jobstream-restore-redis-data:/data -v "$PWD/backups:/backup:r
 
 Point a staging Compose override's `redis_data` volume at `jobstream-restore-redis-data` (external volume), start only the staging Redis, and verify its authenticated health plus expected application records before routing application processes to it. Keep the source volume and backup unchanged until the operator accepts the staged restore. A restore is an operator-managed recovery action, not an automatic failover mechanism.
 
+### Verified isolated RDB snapshot command
+
+The Phase 10 release drill used Redis' replication-based `redis-cli --rdb` facility; it did not copy a live AOF file. The application ACL intentionally denies replication commands, so provision a separate temporary backup identity in the isolated Redis ACL and a disposable password file. Do not grant replication commands to the application's `default` identity. In this example, `releasebackup` is that temporary identity and `.secrets/backup-password.txt` is a local ignored secret file. The identity used only the commands required by `redis-cli --rdb` (`AUTH`, `HELLO`, `CLIENT`, `PING`, `REPLCONF`, `SYNC`, and `PSYNC`).
+
+PowerShell example for an isolated Compose project named `jobstream-relgate`:
+
+```powershell
+$backupDir = (Resolve-Path target/release-gate).Path
+docker run --rm --network jobstream-relgate_backend `
+  --mount "type=bind,source=$backupDir,target=/backup" `
+  --mount "type=bind,source=${PWD}/.secrets/backup-password.txt,target=/run/secrets/backup_password,readonly" `
+  redis:8.10.3-alpine sh -ec 'export REDISCLI_AUTH=$(cat /run/secrets/backup_password); redis-cli -h redis --user releasebackup --rdb /backup/phase10-redis-backup.rdb'
+docker run --rm --mount "type=bind,source=$backupDir,target=/backup,readonly" `
+  redis:8.10.3-alpine redis-check-rdb /backup/phase10-redis-backup.rdb
+```
+
+To validate the RDB in a separate empty volume, copy the snapshot into a new volume, then start the same Redis version in an isolated staging environment. The release drill used `jobstream-releasegate-restore-361c2e3507` as its separate volume and bound Redis only to loopback port 6384. For a read-only recovery validation, the instance was started with `--appendonly no --save ""`; this RDB-only mode is not the normal AOF deployment and must not be used as a replacement for it. Keep the original AOF volume and backup intact until the restored application data has been checked.
+
+The following PowerShell commands show the isolated restore sequence with a new volume (choose a unique container/volume name for each drill):
+
+```powershell
+$restoreVolume = 'jobstream-restore-check'
+$backupDir = (Resolve-Path target/release-gate).Path
+docker volume create $restoreVolume
+docker run --rm --user 0 `
+  --mount "type=volume,source=$restoreVolume,target=/data" `
+  --mount "type=bind,source=$backupDir,target=/backup,readonly" `
+  redis:8.10.3-alpine sh -ec 'cp /backup/phase10-redis-backup.rdb /data/dump.rdb; chown redis:redis /data/dump.rdb; chmod 600 /data/dump.rdb'
+docker run -d --name jobstream-restore-check `
+  --mount "type=volume,source=$restoreVolume,target=/data" `
+  --mount "type=bind,source=${PWD}/.secrets/redis.acl,target=/run/secrets/redis_acl,readonly" `
+  -p 127.0.0.1:6384:6379 `
+  redis:8.10.3-alpine redis-server --appendonly no --save "" --aclfile /run/secrets/redis_acl
+```
+
+Wait for Redis to load the RDB, then validate the records with the authenticated application client or a least-privilege inspector. Remove only the named temporary restore container and volume after validating both names and preserving the backup. Never use `docker compose down -v` on the production project as a restore shortcut.
+
+The drill's RDB checksum was `49ABBDFD552EF7B95FC23018DD4DDDFD53885FEA5604E1F1E24D5565B0DB460F`; `redis-check-rdb` reported a valid checksum and 18 keys. The evidence artifact is local and ignored at `target/release-gate/phase10-redis-backup.rdb`; it is not a project-managed or off-host backup.
+
 API, scheduler, and Worker receive SIGTERM directly as the Java process. API stops the HTTP server and closes its owned Redis composition. Scheduler avoids interrupting an active poll and its bounded close can report a timeout while leaving Redis open until the daemon poll finishes. Worker stops new claims and drains using one global configured deadline; the Compose grace period defaults to 75 seconds with a 60-second Worker deadline. Scheduler's 6-minute grace exceeds its maximum five-minute bounded shutdown wait. A forced SIGKILL after grace expiry cannot run JVM hooks or guarantee graceful settlement.
 
 Use `docker compose stop` to stop services while retaining state. `docker compose down` removes containers and networks but retains the named `redis_data` volume. **`docker compose down -v` deletes the Redis data volume and all persisted Jobs/queue/scheduler state; do not run it except when intentional data destruction is approved.**

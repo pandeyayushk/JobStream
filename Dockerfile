@@ -9,6 +9,18 @@ RUN mvn --batch-mode --no-transfer-progress -DskipTests package
 
 FROM eclipse-temurin:21.0.13.1_2-jre-alpine-3.23
 
+# Pin vendor-fixed Alpine revisions identified during the Phase 10 release scan.
+RUN apk add --no-cache \
+    zlib=1.4-r0 \
+    openssl=3.5.10-r0 \
+    libcrypto3=3.5.10-r0 \
+    libssl3=3.5.10-r0 \
+    busybox=1.37.0-r31 \
+    busybox-binsh=1.37.0-r31 \
+    ssl_client=1.37.0-r31 \
+    libexpat=2.11.0-r0 \
+    libfontenc=1.1.10-r0
+
 RUN addgroup -S -g 10001 jobstream \
     && adduser -S -D -H -u 10001 -G jobstream jobstream \
     && mkdir -p /opt/jobstream/plugins \
