@@ -48,6 +48,8 @@ Redis credentials use `JOBSTREAM_REDIS_PASSWORD` or `JOBSTREAM_REDIS_PASSWORD_FI
 
 Normal JobStream use does not require the test Redis service. Integration tests require `JOBSTREAM_TEST_REDIS_URI` pointing to a dedicated disposable Redis bound to loopback on a non-default port. The CLI integration tests use that same host and port. Never run tests against a normal development Redis. See the [Compose Redis test notes](docs/deployment/docker-compose.md#redis-integration-tests).
 
+On Windows, run the full test suite with `.\test.bat`. It starts the separate test Redis on `127.0.0.1:6381`, pins both test and application Redis settings to that endpoint, and runs Maven's complete test phase. The test Redis stays running for another run. Use `.\test-redis.bat stop` to stop it, `.\test-redis.bat start` to start it again, and `.\test-redis.bat status` to check it. These commands do not start, stop, or clear the development Redis on port 6379.
+
 ## Interactive CLI
 
 With no command arguments, `js.bat` opens this menu:

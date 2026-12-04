@@ -142,7 +142,7 @@ class InteractiveShellTest {
         assertTrue(text.contains("Purge cancelled."), text);
         assertTrue(text.contains("Usage: status <id>"), text);
         assertTrue(text.contains("Unclosed quotation mark"), text);
-        assertTrue(text.contains("Available commands:"), text);
+        assertTrue(text.contains("Command shortcuts:"), text);
         assertEquals(1L, deadLetterQueue.size());
     }
 
@@ -153,8 +153,8 @@ class InteractiveShellTest {
         new InteractiveShell(failingCli, new BufferedReader(new StringReader("queue\nhelp\nexit\n")), System.out).run();
 
         String text = output.toString(StandardCharsets.UTF_8);
-        assertTrue(text.contains("Redis connection error:"), text);
-        assertTrue(text.contains("Available commands:"), text);
+        assertTrue(text.contains("Unable to connect to Redis."), text);
+        assertTrue(text.contains("Command shortcuts:"), text);
         assertTrue(text.contains("Goodbye."), text);
     }
 

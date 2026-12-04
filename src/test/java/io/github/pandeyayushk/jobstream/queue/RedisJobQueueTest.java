@@ -7,7 +7,6 @@ import org.junit.jupiter.api.AfterEach;
 import redis.clients.jedis.RedisClient;
 
 import java.time.Duration;
-import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -70,11 +69,11 @@ public class RedisJobQueueTest {
 
         RedisJobQueue redisJobQueue = new RedisJobQueue(client);
         String queueName="timeout-test-"+ UUID.randomUUID();
-        Instant now=Instant.now();
-        Optional<JobId> result=redisJobQueue.dequeue(queueName, Duration.ofSeconds(2));
-        Instant after=Instant.now();
+        Duration timeout = Duration.ofSeconds(2);
+        long startedAt = System.nanoTime();
+        Optional<JobId> result=redisJobQueue.dequeue(queueName, timeout);
         assertTrue(result.isEmpty());
-        assertTrue(Duration.between(now, after).toMillis() >= 2000);
+        assertTrue(System.nanoTime() - startedAt >= timeout.toNanos());
 
     }
 

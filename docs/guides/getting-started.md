@@ -109,7 +109,13 @@ Stop services from the service menu or exit the shell. The shell closes only run
 
 ## Integration testing is separate
 
-Integration tests require `JOBSTREAM_TEST_REDIS_URI` pointing to a dedicated disposable Redis bound to loopback on a non-default port. The CLI integration tests inherit that same Redis host and port. Never point the test URI at a normal development Redis or the default port `6379`. The test service definition is provided in `compose.test-redis.yaml`; it is not required for ordinary JobStream use.
+Integration tests require a dedicated disposable Redis bound to loopback on a non-default port. On Windows, `test.bat` starts the service from `compose.test-redis.yaml`, sets `JOBSTREAM_TEST_REDIS_URI` and the application Redis host/port to `127.0.0.1:6381`, and runs the complete Maven test suite:
+
+```powershell
+.\test.bat
+```
+
+The CLI integration tests inherit that same configured test host and port. The test Redis remains available after the run; control it with `.\test-redis.bat status`, `.\test-redis.bat stop`, and `.\test-redis.bat start`. Test classes are built under `target/test-build` so an open application JAR or IDE build output is left alone. The test Redis has no persistent volume and is separate from a normal development Redis on port `6379`. Never point test configuration at a development Redis.
 
 ## Troubleshooting
 

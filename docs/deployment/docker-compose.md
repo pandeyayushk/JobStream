@@ -185,4 +185,12 @@ The local Docker build, Compose model, secret mounts, health checks, networking,
 
 ### Redis integration tests
 
-Redis integration tests require `JOBSTREAM_TEST_REDIS_URI` to point to a dedicated disposable Redis instance bound to loopback on a non-default port, for example `redis://127.0.0.1:6381` (or `/0`). The test support rejects non-loopback hosts, port 6379, and nonzero database paths. CLI integration tests explicitly receive the same host and port from this URI, and test cleanup targets that same configured instance. Never run these tests against an existing development Redis service.
+Redis integration tests require `JOBSTREAM_TEST_REDIS_URI` to point to a dedicated disposable Redis instance bound to loopback on a non-default port. The repository includes `compose.test-redis.yaml` for an isolated test service at `127.0.0.1:6381`, with no persistent volume. The test support rejects non-loopback hosts, port 6379, and nonzero database paths. CLI integration tests explicitly receive the same host and port from the URI, and test cleanup targets only that configured test instance.
+
+On Windows, run the entire test suite with:
+
+```powershell
+.\test.bat
+```
+
+The script starts the dedicated Compose service if needed and sets `JOBSTREAM_TEST_REDIS_URI=redis://127.0.0.1:6381/0`, `JOBSTREAM_REDIS_HOST=127.0.0.1`, and `JOBSTREAM_REDIS_PORT=6381` only for the Maven process. It clean-builds under `target/test-build`, leaving the normal packaged JAR and IDE build output alone. It leaves the test Redis running for repeat runs. Manage that service with `.\test-redis.bat start`, `.\test-redis.bat stop`, and `.\test-redis.bat status`. These scripts target only the project named `jobstream-test-redis` and never operate on the normal development service at port `6379`. The integration tests delete keys from the dedicated test database as part of their setup; do not configure these helpers to point at any Redis instance containing data you want to keep.
