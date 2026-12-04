@@ -1,10 +1,10 @@
 # Phase 10 — Deployment & Production Hardening
 
-**Status: Steps 0–8 complete.** The image build, Compose validation, and local Redis/API/Scheduler/Worker smoke test passed. Final release hardening remains planned. Phase 9 is complete. This document replaces the earlier Phase 10 proposal, whose combined `all` mode and general-purpose configuration framework do not match the current architecture or intended deployment boundary.
+**Status: Steps 0–9 implementation and integration work committed. RELEASE GATE PARTIALLY VERIFIED.** Phase 9 is complete. This document replaces the earlier Phase 10 proposal, whose combined `all` mode and general-purpose configuration framework do not match the current architecture or intended deployment boundary. Phase 10 is not declared fully complete or production-ready.
 
 ## 1. Goals and non-goals
 
-Phase 10 makes the existing API, Worker, and scheduler usable as separately operated processes, integrates Worker retry delays with durable scheduling, and provides a reproducible container deployment. It adds operator configuration and security controls without changing Phase 9 response contracts. Final release hardening remains.
+Phase 10 makes the existing API, Worker, and scheduler usable as separately operated processes, integrates Worker retry delays with durable scheduling, and provides a reproducible container deployment. It adds operator configuration and security controls without changing Phase 9 response contracts. Steps 0–9 implementation and integration work has been committed; release verification still has outstanding checks.
 
 This is an operator-oriented system, not a claim of exactly-once execution. Redis coordinates durable Job state and references. A job executor can perform arbitrary external side effects; after a crash those effects cannot in general be distinguished from an uncommitted attempt. The design therefore targets recoverable, at-least-once execution after introducing explicit claims and recovery, with idempotent handlers still required for side effects that may be repeated.
 
@@ -280,7 +280,7 @@ The current Step 8 Compose files are documented in [Docker Compose deployment](.
 - Worker tests for cooperative and interrupt-ignoring executors, shutdown deadline, queue selection, process restart, multiple replicas, and at-least-once duplicate side-effect documentation.
 - API tests for authentication on every management route, health access policy, sanitized failures, remote binding opt-in and unchanged Phase 9 response contracts.
 - Local Step 8 container smoke tests passed: non-root image, Redis volume and authenticated PING, API auth/health, delayed scheduler release, provider-backed Worker completion, SIGTERM shutdown, and Redis data persistence across recreation. This does not replace image vulnerability scanning, backup/restore drills, or validation in the target deployment environment.
-- Step 9 verification is tracked separately from earlier milestone evidence. Record actual JDK 21 test/package results, packaged CLI/runtime checks, dependency review, container checks, and any unavailable scan or restore drill; do not infer a pass from a prior Step 8 smoke test.
+- Redis-backed integration tests require `JOBSTREAM_TEST_REDIS_URI` to name a dedicated disposable loopback Redis instance on a non-default port. The accepted URI paths are empty or `/0`; only Redis database 0 is supported by the CLI integration tests. Those tests explicitly configure the CLI host and port from the same URI and use it for cleanup. Never target an existing development Redis instance.
 - A restore drill must use a separately backed-up test dataset and isolated Redis volume. Never use `FLUSHDB`/`FLUSHALL` or destructive cleanup against an operator's Redis data.
 
 ### Step 9 verification record (local development environment, 2026-12-04)
@@ -288,6 +288,14 @@ The current Step 8 Compose files are documented in [Docker Compose deployment](.
 **Release status: RELEASE GATE PARTIALLY VERIFIED**
 
 The checks below were run against isolated release-gate Redis instances and the local image. They do not certify a deployment for production, establish vulnerability-free software, or complete every failure-injection scenario.
+
+#### Final status summary
+
+**Completed:** Steps 0–9 implementation and integration work; CLI priority and delayed submission; API bearer authentication; Docker Compose deployment; and integration/regression verification described below. The Worker requires an application-provided executor plugin; no production workload executor is bundled.
+
+**Release verification:** Java 21.0.12.1, Maven 3.9.14, 486 Maven tests with 0 failures and 0 errors; Grype reported 33 package matches across 15 CVE IDs (0 Critical, 4 High, 17 Medium, 12 Low); the four remaining High findings are unfixed SQLite findings in the scanned database. A CycloneDX 1.7 SBOM was generated with 1,309 components. The isolated Redis backup and independent restore drill passed, as did the Worker crash-recovery and Scheduler restart drills.
+
+**Outstanding:** authenticated Docker Scout scan; a completed current Trivy scan; Redis interruption during active Worker settlement; Redis interruption during Scheduler release; remaining vulnerability assessment; and an application-specific production executor. These gaps keep the release gate partial.
 
 #### Build, dependency and container checks
 
@@ -318,7 +326,7 @@ The checks below were run against isolated release-gate Redis instances and the 
 - **Passed — Scheduler restart with a delayed Job:** Job `e0f768f2-cec1-4db4-97df-1acd0361614f` remained `PENDING` with priority 53 while the Scheduler was stopped. After Scheduler restart and due time, it became `QUEUED` at revision 2; the scheduler ZSET count was 0, its target mapping was absent, and its destination queue membership and QUEUED status index were present.
 - **Passed — patched-image CLI/Worker smoke:** the packaged CLI submitted Job `6b0ee4eb-5e40-4faa-ad30-cf42fbb08a8e` to `release-gate-smoke` at priority 23. The container Worker loaded the mounted test-only ServiceLoader provider and persisted `COMPLETED` at revision 3.
 - **Previously passed:** an isolated Redis outage left API liveness at 200 and authenticated readiness at 503; Redis was restarted afterward. This did not inject Redis loss during an active Worker settlement or Scheduler release.
-- **Not performed:** Redis interruption during a controlled Worker/Scheduler operation, exhaustive process-kill injection at every persistence boundary, authenticated Docker Scout, and a completed current Trivy Java database scan. These remain release verification gaps.
+- **Not performed:** Redis interruption during active Worker settlement, Redis interruption during Scheduler release, exhaustive process-kill injection at every persistence boundary, authenticated Docker Scout, and a completed current Trivy scan. These remain release verification gaps.
 
 The remaining High OS-package findings and unperformed process-level Redis interruption drill prevent a full release-gate pass. Do not describe this result as Phase 10 release completion or claim the image is vulnerability-free.
 

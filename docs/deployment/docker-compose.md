@@ -182,3 +182,7 @@ Use `docker compose stop` to stop services while retaining state. `docker compos
 ## Verification boundary
 
 The local Docker build, Compose model, secret mounts, health checks, networking, and provider-backed Worker smoke test were exercised against real containers. The test also recreated Redis with its named volume and confirmed the completed Job remained available. This local smoke test does not replace release image scanning, backup/restore testing, or validation with deployment-specific secrets, networks, and workload plugins.
+
+### Redis integration tests
+
+Redis integration tests require `JOBSTREAM_TEST_REDIS_URI` to point to a dedicated disposable Redis instance bound to loopback on a non-default port, for example `redis://127.0.0.1:6381` (or `/0`). The test support rejects non-loopback hosts, port 6379, and nonzero database paths. CLI integration tests explicitly receive the same host and port from this URI, and test cleanup targets that same configured instance. Never run these tests against an existing development Redis service.

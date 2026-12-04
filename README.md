@@ -10,7 +10,7 @@ The project is being built incrementally, phase by phase, with thorough document
 
 ## Current Status
 
-**Phase 10 — Deployment & Production Hardening (Steps 0–8 complete; final release hardening remains)**
+**Phase 10 — Deployment & Production Hardening (Steps 0–9 committed; release gate partially verified)**
 
 - Java 21 and Maven project: `io.github.pandeyayushk:jobstream:1.0-SNAPSHOT`
 - Domain model: `JobId`, `JobStatus`, `Payload`, and `Job`
@@ -35,6 +35,8 @@ The project is being built incrementally, phase by phase, with thorough document
 - CLI priority and delayed submission through atomic persistence and the durable scheduler
 - Optional bearer authentication for API management/readiness routes, with loopback compatibility when no token is configured
 - Docker Compose deployment with persistent authenticated Redis, an authenticated API, an independent scheduler, and an opt-in plugin-dependent Worker
+
+Phase 10 implementation milestones Steps 0–9 have been committed. The release gate remains **PARTIALLY VERIFIED**; the project is not being described as production-ready.
 
 Phase 9 is complete. Its counters are process-local and do not aggregate across separate API and Worker processes. The API runs on loopback by default; when a token is configured, management and readiness routes require bearer authentication while liveness remains open. Loopback without a token remains available for local development.
 
@@ -62,7 +64,7 @@ The production Worker still requires an application-owned executor provider. The
 
 - JDK 21
 - Apache Maven 3.8+
-- Redis at `localhost:6379` for the Redis integration tests (for example, via Docker)
+- A dedicated disposable loopback Redis instance on a non-default port for Redis integration tests. Set `JOBSTREAM_TEST_REDIS_URI` to its `redis://127.0.0.1:<port>` URI (database 0 only). Never run integration tests against an existing development Redis instance.
 
 ```powershell
 java -version
@@ -80,6 +82,8 @@ mvn clean package
 ```powershell
 mvn test
 ```
+
+Redis integration tests require `JOBSTREAM_TEST_REDIS_URI` to point to a dedicated disposable loopback Redis instance on a non-default port. The CLI integration tests explicitly inherit that instance's host and port. Do not point this variable at an existing development Redis service.
 
 ## Run
 
@@ -142,7 +146,7 @@ JobStream uses a structured documentation system to guide development:
 - [Phase 7 CLI](docs/versions/v7-cli/README.md) - Implemented Picocli operational commands
 - [Phase 8 Scheduling & Priority](docs/versions/v8-scheduling-and-priority/README.md) - Priority queue and durable scheduler infrastructure, integrated by the Phase 10 Worker and Scheduler runtimes
 - [Phase 9 Observability & HTTP API](docs/versions/v9-observability-and-http-api/README.md) - Complete; runnable management API and metrics
-- [Phase 10 Deployment & Production Hardening](docs/versions/v10-deployment-and-hardening/README.md) - Steps 0–8 complete; final release hardening remains
+- [Phase 10 Deployment & Production Hardening](docs/versions/v10-deployment-and-hardening/README.md) - Steps 0–9 committed; release gate partially verified
 - [Docker Compose deployment](docs/deployment/docker-compose.md) - Verified local container topology, secret provisioning, health checks, and operations
 - [ADR Index](docs/decisions/README.md) - Architecture decision records
 
@@ -152,9 +156,9 @@ JobStream uses a structured documentation system to guide development:
 |---|---|---|
 | 0–8 | Existing completed phases | Complete |
 | 9 | Observability & HTTP API | Complete |
-| 10 | Deployment & Production Hardening | In progress |
+| 10 | Deployment & Production Hardening | Implementation Steps 0–9 committed; release gate partially verified |
 
-Phase 10 durable retry is integrated into the Worker claim path, and CLI priority/delayed submission plus the independent Scheduler runtime are implemented. The Docker Compose deployment has passed local container smoke tests. Final release hardening remains in progress; application-specific executor providers and deployment-specific security, backup, and recovery validation remain operator work.
+Phase 10 includes CLI priority and delayed submission, API bearer authentication, independent API/Scheduler/Worker processes, and Docker Compose deployment. A Worker still requires an application-provided executor plugin. Outstanding release checks and the application-specific executor are listed in the [Phase 10 guide](docs/versions/v10-deployment-and-hardening/README.md); the partial verification status must not be interpreted as production readiness.
 
 ## Development Philosophy
 

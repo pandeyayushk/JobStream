@@ -32,7 +32,7 @@ public final class RedisTestSupport {
             if (!"redis".equals(uri.getScheme()) || uri.getHost() == null || uri.getPort() < 1
                     || uri.getPort() == 6379 || uri.getUserInfo() != null || uri.getQuery() != null
                     || uri.getFragment() != null
-                    || !uri.getPath().isEmpty() && !uri.getPath().matches("/\\d+")) {
+                    || !uri.getPath().isEmpty() && !uri.getPath().equals("/0")) {
                 throw new IllegalArgumentException();
             }
             if (!InetAddress.getByName(uri.getHost()).isLoopbackAddress()) {
@@ -40,7 +40,7 @@ public final class RedisTestSupport {
             }
         } catch (Exception invalidUri) {
             throw new IllegalArgumentException(TEST_URI_ENV
-                    + " must be a valid Redis URI on loopback", invalidUri);
+                    + " must be a valid Redis URI on loopback using database 0", invalidUri);
         }
         return uri.toString();
     }
