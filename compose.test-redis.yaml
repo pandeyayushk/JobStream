@@ -1,0 +1,15 @@
+name: jobstream-test-redis
+
+services:
+  test-redis:
+    image: redis:8.10.3-alpine
+    container_name: jobstream-test-redis
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:6381:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    restart: unless-stopped
