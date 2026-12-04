@@ -59,7 +59,7 @@ New Jobs have revision zero. Legacy serialized records without a revision are re
 
 ## Retry boundary
 
-The current Worker retry path persists `RETRYING` and stores its timer in a Worker-local scheduled executor. That timer is not durable across process restart. Although `RedisJobScheduler` and `RedisSchedulerPoller` support durable delayed Jobs, Worker retry backoff is not connected to them. Manual DLQ operations are implemented independently.
+The production Worker uses a fenced claim record. On retry, one token-validated Redis operation persists `RETRYING` and its due time/destination in the existing scheduler indexes; the Scheduler releases it later. Terminal DLQ disposition is also atomic with the Job update. A legacy Worker constructor without a claim store retains the older process-local retry timer, but production `worker run` does not use it. External executor effects remain at-least-once across ambiguous crashes.
 
 ## Phase 8 deferred integrations
 

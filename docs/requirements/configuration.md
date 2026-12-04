@@ -29,7 +29,7 @@ The API bearer token is configured separately from Redis credentials using exact
 
 The API listener defaults to `127.0.0.1:8080`. `api --bind-address <address>` and `api --api-port <port>` configure it. Loopback without a token remains available for local-development compatibility. When configured, the token protects management and readiness endpoints; liveness remains open. Non-loopback binding is rejected unless a valid token is configured and `api --allow-remote` is supplied. Remote access also requires a trusted authenticated TLS proxy or equivalent network controls; bearer authentication alone is not a safe public-exposure boundary. Request size and executor bounds use the validated `ApiConfig` defaults.
 
-Properties/YAML loading, database selection, and a centralized configuration loader are not implemented. Worker and retry runtime configuration are not part of the API command because no production Worker runtime is composed.
+Properties/YAML loading, database selection, and a general-purpose configuration framework are not implemented. The `api` command does not start Worker or Scheduler; those processes have their own CLI settings within the shared runtime configuration.
 
 ## Local Compose secrets
 

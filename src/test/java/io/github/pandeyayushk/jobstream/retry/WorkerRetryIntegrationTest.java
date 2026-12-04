@@ -49,10 +49,10 @@ class WorkerRetryIntegrationTest {
     @BeforeEach
     void setUp() {
         client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
-        client.flushDB();
+        io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.clearTestDatabase(client);
 
         JobSerializer serializer =
                 new JacksonJobSerializer();
@@ -99,7 +99,7 @@ class WorkerRetryIntegrationTest {
             }
 
             if (client != null) {
-                client.flushDB();
+                io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.clearTestDatabase(client);
             }
         } finally {
             if (client != null) {

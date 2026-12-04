@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class QueueCommandIntegrationTest {
 
-    private static final String REDIS_URI = "redis://localhost:6379";
+    private static final String REDIS_URI = io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri();
 
     private RedisClient client;
     private RedisJobQueue queue;
@@ -31,7 +31,7 @@ class QueueCommandIntegrationTest {
     void setUp() {
         client = RedisClient.create(REDIS_URI);
         queue = new RedisJobQueue(client);
-        client.flushDB();
+        io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.clearTestDatabase(client);
 
         originalOut = System.out;
         originalErr = System.err;
@@ -45,7 +45,7 @@ class QueueCommandIntegrationTest {
     void tearDown() {
         System.setOut(originalOut);
         System.setErr(originalErr);
-        client.flushDB();
+        io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.clearTestDatabase(client);
         client.close();
     }
 

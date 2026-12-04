@@ -2,7 +2,7 @@
 
 ## Purpose and status
 
-Specify Phase 9 operational metrics and inspection. The five process-local counters, JSON `GET /metrics` endpoint, Redis-backed queue depth gauges, and active-worker gauge are implemented. Worker retry backoff remains process-local, CLI scheduling flags remain absent, and scheduler-poller runtime bootstrap remains deferred from Phase 8.
+Specify Phase 9 operational metrics and inspection. The five process-local counters, JSON `GET /metrics` endpoint, Redis-backed queue depth gauges, and active-worker gauge are implemented. Phase 10 later integrated durable claim-aware Worker retries, CLI scheduling flags, and the independent Scheduler runtime. Counters remain local to each application process.
 
 ## Counters
 
@@ -66,4 +66,4 @@ Worker listing may return ID, stored status, `startedAt`, and active registratio
 
 ## Phase boundary
 
-Phase 9 does not connect Worker retry backoff to durable scheduling, add CLI scheduling flags, or bootstrap a production scheduler poller. Prometheus exposition, durable cluster-wide counters, latency metrics, and richer worker state are deferred.
+At the Phase 9 boundary, Worker retry integration, CLI scheduling flags, and scheduler process bootstrap were deferred. Phase 10 later implemented durable claim-aware retry, the CLI priority/delay flags, and the independent Scheduler runtime. Prometheus exposition, durable cluster-wide counters, latency metrics, and richer worker state remain deferred.

@@ -125,6 +125,8 @@ class WorkerTest {
                 handled.await(3, TimeUnit.SECONDS)
         );
         assertTrue(repository.completedJobSaved.await(3, TimeUnit.SECONDS));
+        awaitCondition(() -> metrics.snapshot().jobsCompletedTotal() == 1,
+                Duration.ofSeconds(3), "completion metric was not recorded after persistence");
 
         assertEquals(
                 JobStatus.COMPLETED,
@@ -706,6 +708,15 @@ class WorkerTest {
                 WorkerStatus.STOPPED,
                 worker.status()
         );
+    }
+
+    private static void awaitCondition(java.util.function.BooleanSupplier condition,
+                                       Duration timeout, String failureMessage) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+            Thread.yield();
+        }
+        assertTrue(condition.getAsBoolean(), failureMessage);
     }
 
     private Worker createWorker(

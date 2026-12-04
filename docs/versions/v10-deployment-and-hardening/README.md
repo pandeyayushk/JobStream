@@ -256,21 +256,20 @@ The Phase 10 decisions are:
 - [ADR-016: Fenced Worker Claims and Durable Retry Disposition](../../decisions/ADR-016-fenced-worker-claims-and-durable-retries.md) — accepted and implemented in Step 3.
 - [ADR-017: Container and Management API Security Boundary](../../decisions/ADR-017-container-and-api-security.md) — loopback default, bearer auth, proxy/TLS, Redis isolation, and secret sources.
 
-## 13. Risks and unresolved decisions
+## 13. Remaining operational risks and limitations
 
-1. **Claim/lease details:** lease duration, renewal interval, token generation, per-Job versus global recovery index, and how stale claims are found must be chosen with a bounded Redis cost. Any new key layout requires a separate schema review and migration/compatibility plan.
-2. **External side effects:** at-least-once recovery can repeat effects after a crash. Decide whether executor APIs should expose an idempotency key or require application-level idempotency documentation.
-3. **Retry policy persistence:** `RetryPolicy` is currently code-configured, while retry counters/maxRetries are on Job. Decide whether each retry uses the Worker process's current policy or a policy/version captured at submission; changes during rolling deployment can otherwise alter backoff.
-4. **DLQ atomic semantics:** the new terminal failure disposition must preserve failure diagnostics, retry counts and existing manual requeue semantics while avoiding duplicate DLQ list members on retries.
-5. **Queue selection fairness:** initial one-queue-per-Worker avoids starvation policy questions; multi-queue selection needs weighted/round-robin semantics before being exposed.
-6. **Executor provisioning:** the repository has no production job-type executors. Define plugin/config loading or an application module before shipping a Worker image that can only report missing executors.
-7. **Authentication operations:** define token generation/rotation cadence and deployment process. The API currently accepts one token; do not trust forwarded identity headers unless the listener is reachable only from the trusted proxy.
-8. **Redis durability and HA:** AOF/RDB policy, backup/restore, replication/failover, ACL scope, and measurable RPO/RTO are deployment-level decisions. Redis restart alone does not imply data recovery.
-9. **Jedis timeouts/pooling:** current code uses `RedisClient`; choose and test bounded connect/read behavior and whether each independent process needs a client pool under expected concurrency.
-10. **Image supply chain:** choose base image patching cadence, digest pinning, SBOM/scanning and release artifact provenance.
-11. **Metrics:** process-local counters reset on restart and remain separate across API and Worker replicas. A cluster-wide metrics backend is not part of this phase unless explicitly added later.
+The implementation decisions below are in place; the following operational choices and limitations still require deployment-specific ownership:
 
-## 14. Test and operational verification strategy
+1. **External side effects:** at-least-once recovery can repeat effects after a crash. Executors and their applications must make external operations idempotent where possible; JobStream does not provide exactly-once side effects.
+2. **Retry policy changes:** retry policy is code-configured while retry counters and limits are persisted on Job. A rolling deployment that changes policy may change later backoff decisions.
+3. **Queue selection fairness:** each Worker currently consumes its configured queue. Multi-queue weighted/round-robin selection is not implemented.
+4. **Executor provisioning:** no application-specific production job-type executor is included. Operators must supply a compatible ServiceLoader plugin; the Worker fails clearly when a required provider is absent.
+5. **Authentication operations:** the API accepts one bearer token. Token generation, rotation cadence, and deployment access control remain operator responsibilities; forwarded identity headers are not trusted.
+6. **Redis durability and HA:** Compose enables AOF and persists `/data`, but backup/restore, replication/failover, ACL scope, and measurable RPO/RTO require deployment-specific decisions. Redis restart alone does not establish recovery from volume loss or corruption.
+7. **Image supply chain:** base image tags are pinned, but digest pinning, recurring vulnerability scanning, SBOM publication, and release provenance are not automated by this repository.
+8. **Metrics scope:** process-local counters reset on restart and remain separate across API and Worker processes. There is no cluster-wide metrics backend.
+
+## 14. Verification evidence and release operations
 
 The current Step 8 Compose files are documented in [Docker Compose deployment](../../deployment/docker-compose.md). They pin `maven:3.9.14-eclipse-temurin-21`, `eclipse-temurin:21.0.13.1_2-jre-alpine-3.23`, and `redis:8.10.3-alpine`. These version tags must be deliberately reviewed and updated; the application image packages the existing shaded JAR and mounts application executor JARs at runtime rather than embedding them.
 
@@ -281,7 +280,18 @@ The current Step 8 Compose files are documented in [Docker Compose deployment](.
 - Worker tests for cooperative and interrupt-ignoring executors, shutdown deadline, queue selection, process restart, multiple replicas, and at-least-once duplicate side-effect documentation.
 - API tests for authentication on every management route, health access policy, sanitized failures, remote binding opt-in and unchanged Phase 9 response contracts.
 - Local Step 8 container smoke tests passed: non-root image, Redis volume and authenticated PING, API auth/health, delayed scheduler release, provider-backed Worker completion, SIGTERM shutdown, and Redis data persistence across recreation. This does not replace image vulnerability scanning, backup/restore drills, or validation in the target deployment environment.
-- Remaining release checks: JDK 21 `mvn clean verify`/package, packaged CLI/runtime help, dependency tree, `git diff --check`, image vulnerability scan, and documented restore drill. Record any unavailable checks explicitly rather than assuming success.
+- Step 9 verification is tracked separately from earlier milestone evidence. Record actual JDK 21 test/package results, packaged CLI/runtime checks, dependency review, container checks, and any unavailable scan or restore drill; do not infer a pass from a prior Step 8 smoke test.
+- A restore drill must use a separately backed-up test dataset and isolated Redis volume. Never use `FLUSHDB`/`FLUSHALL` or destructive cleanup against an operator's Redis data.
+
+### Step 9 verification record (local development environment)
+
+- **Passed:** JDK 21 `mvn clean test` and `mvn clean package`; both reported 486 tests with no failures or errors. Packaged shaded-JAR help was exercised for the root, `job submit`, `scheduler`, `worker run`, and `api` commands.
+- **Passed:** Compose configuration and image build; isolated Redis/API/Scheduler/Worker containers started with the test-only ServiceLoader provider. Authenticated HTTP submission completed through the Worker, and delayed CLI submission was observed as `PENDING` before Scheduler release and completion. The API was restarted while the other processes remained running; authentication and persisted Job lookup remained correct. The Redis container was recreated without deleting its named volume; the completed Job remained available with its priority.
+- **Passed:** during an isolated Redis outage, API liveness returned 200 and authenticated readiness returned 503; Redis was restarted afterward. Redis had no host-published port, rejected unauthenticated `PING`, and API/Scheduler/Worker containers used UID/GID 10001.
+- **Passed:** dependency tree inspection showed Jackson databind/core 3.3.0 and Jedis 8.0.1; no Jackson 2 databind or HTTP framework dependency was present. Test cleanup no longer uses `FLUSHDB`/`FLUSHALL` and integration tests require an explicitly configured disposable loopback Redis instance.
+- **Not performed:** an authenticated image vulnerability/SBOM scan (Docker Scout is installed but requires Docker account authentication; Trivy, Grype, and Syft are unavailable), an offline backup/restore drill, and exhaustive process-kill/outage injection at every API/Scheduler/Worker Redis boundary. Existing deterministic Redis claim/recovery and lifecycle tests passed in the full suite, but they do not substitute for every listed process-level failure scenario.
+
+This verification record does not certify the deployment for production or establish a vulnerability-free image. Complete the unavailable deployment-specific drills and scans before claiming release readiness.
 
 ## 15. Explicitly deferred beyond this design
 

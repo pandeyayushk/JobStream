@@ -25,7 +25,7 @@ The project is being built incrementally, phase by phase, with thorough document
 - Worker lifecycle, registry, TTL heartbeat, graceful shutdown, and bounded concurrent processing
 - Type-based execution through `ExecutorRegistry` and `JobExecutor`, with `ExecutionResult` outcomes persisted by Worker
 - Retry policies: no retry, fixed delay, and exponential backoff with jitter
-- In-memory scheduled retry requeueing that leaves processing threads available
+- Durable, claim-fenced Worker retry disposition with Scheduler-managed due release; a legacy non-claim Worker path still has an in-memory timer
 - Retry state persisted as part of each Job record
 - Redis Dead-Letter Queue (DLQ), failure handling, inspection, purge, and manual requeue
 - Picocli CLI for job submission/status, queue inspection, worker listing, and DLQ operations
@@ -140,7 +140,7 @@ JobStream uses a structured documentation system to guide development:
 - [Job Lifecycle](docs/architecture/job-lifecycle.md) - Job states and transitions
 - [Phase 6 Reliability & Retry](docs/versions/v6-reliability-and-retry/README.md) - Implemented retry and DLQ behavior
 - [Phase 7 CLI](docs/versions/v7-cli/README.md) - Implemented Picocli operational commands
-- [Phase 8 Scheduling & Priority](docs/versions/v8-scheduling-and-priority/README.md) - Implemented priority queue and durable scheduler infrastructure, with integrations still deferred
+- [Phase 8 Scheduling & Priority](docs/versions/v8-scheduling-and-priority/README.md) - Priority queue and durable scheduler infrastructure, integrated by the Phase 10 Worker and Scheduler runtimes
 - [Phase 9 Observability & HTTP API](docs/versions/v9-observability-and-http-api/README.md) - Complete; runnable management API and metrics
 - [Phase 10 Deployment & Production Hardening](docs/versions/v10-deployment-and-hardening/README.md) - Steps 0–8 complete; final release hardening remains
 - [Docker Compose deployment](docs/deployment/docker-compose.md) - Verified local container topology, secret provisioning, health checks, and operations
@@ -154,7 +154,7 @@ JobStream uses a structured documentation system to guide development:
 | 9 | Observability & HTTP API | Complete |
 | 10 | Deployment & Production Hardening | In progress |
 
-Phase 8 durable retry is integrated into the Worker claim path, and CLI priority/delayed submission plus scheduler runtime are implemented. The Docker Compose deployment has passed local container smoke tests. The project still needs application-specific executor providers and final release hardening; each phase guide describes implemented scope and deferred integrations.
+Phase 10 durable retry is integrated into the Worker claim path, and CLI priority/delayed submission plus the independent Scheduler runtime are implemented. The Docker Compose deployment has passed local container smoke tests. Final release hardening remains in progress; application-specific executor providers and deployment-specific security, backup, and recovery validation remain operator work.
 
 ## Development Philosophy
 

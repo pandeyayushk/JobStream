@@ -27,10 +27,10 @@ class RedisDeadLetterQueueTest {
     @BeforeEach
     void setUp() {
         client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
-        client.flushDB();
+        io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.clearTestDatabase(client);
 
         JacksonJobSerializer serializer = new JacksonJobSerializer();
         metrics = new ProcessLocalJobMetrics();
@@ -49,7 +49,7 @@ class RedisDeadLetterQueueTest {
 
     @AfterEach
     void tearDown() {
-        client.flushDB();
+        io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.clearTestDatabase(client);
     }
 
     @Test

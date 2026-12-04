@@ -44,7 +44,7 @@ Each ADR should follow this structure:
 ## Phase 10 Decisions
 - [ADR-015: Independent API, Worker, and Scheduler Processes](ADR-015-independent-runtime-processes.md) — Proposed; process composition and resource ownership
 - [ADR-016: Fenced Worker Claims and Durable Retry Disposition](ADR-016-fenced-worker-claims-and-durable-retries.md) — Accepted and implemented in Phase 10 Step 3
-- [ADR-017: Container and Management API Security Boundary](ADR-017-container-and-api-security.md) — Accepted; bearer authentication and remote-binding gate implemented in Phase 10 Step 7; container deployment remains planned
+- [ADR-017: Container and Management API Security Boundary](ADR-017-container-and-api-security.md) — Accepted and implemented for the local Step 8 Compose deployment; target-environment validation remains operational work
 
 ## Rule of Thumb
 

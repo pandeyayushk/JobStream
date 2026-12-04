@@ -55,7 +55,7 @@ The `api` package implements the JDK HTTP server, health and management routes, 
 - `QueueCoordinatorImp` prepares the `QUEUED` Job and delegates submission to `JobSubmissionStore`. `RedisJobSubmissionStore` atomically checks revision, persists the returned Job snapshot, updates status indexes, and inserts the JobId into its priority queue.
 - `RedisJobRepository`, queue submission, scheduling, and DLQ updates use optimistic concurrency when writing Job records. Stale revisions fail rather than replacing newer Job fields.
 - `RedisJobScheduler` owns durable scheduling writes. `RedisSchedulerPoller` reads authoritative Jobs and, in one release script per Job, changes status/revision, updates indexes, removes scheduling references, and inserts into the priority queue.
-- `Worker` consumes through the `JobQueue` abstraction and loads the authoritative Job through the repository. Its existing retry scheduler is still in-memory and is not connected to `RedisJobScheduler`.
+- Production `WorkerProcessComposition` injects `RedisJobClaimStore`; Worker claims queue references with fencing, renews leases on a bounded executor, and commits retry/DLQ outcomes atomically. Retry due times use the existing scheduler indexes. A legacy Worker construction path without a claim store retains an in-memory retry timer and is not used by `worker run`.
 
 ```text
 cli -> QueueCoordinator -> JobSubmissionStore -> Redis Job + status indexes + priority queue
@@ -66,14 +66,12 @@ JobScheduler -> delayed ZSET + target Hash -> SchedulerPoller
                                    -> atomic release -> priority queue -> Worker
 ```
 
-The `api` subcommand owns the application `CliContext` for its process. `CliContext` shares one `ProcessLocalJobMetrics` instance with the submission coordinator, Redis DLQ, and API dependencies. The `Worker` constructor accepts an explicit metrics instance, but no production Worker runtime is composed here. Separate API and Worker processes therefore report independent process-local counters.
+The `api` subcommand owns the application `CliContext` for its process. `CliContext` shares one `ProcessLocalJobMetrics` instance with the submission coordinator, Redis DLQ, and API dependencies. `WorkerProcessComposition` separately creates one process-local metrics instance and injects it into that process's Worker and DLQ. API and Worker counters are independent and are not aggregated across processes.
 
 Before starting `JobStreamApiServer`, `CliContext` runs `RedisQueueRegistry.backfillExistingQueues()`. The scan is repeatable; a backfill failure prevents the listener from starting. The shared Redis client uses configured host/port and optional `JOBSTREAM_REDIS_PASSWORD` authentication. `RedisReadinessCheck` uses the same `RedisConfig` through a separate short-lived client.
 
-## Deferred Phase 8 integrations
+## Runtime integration status
 
-1. Connecting Worker retry backoff to `RedisJobScheduler`.
-2. Adding delayed and priority submission flags to the CLI.
-3. Production runtime bootstrap and automatic poller lifecycle management.
+The Phase 8 priority and durable scheduling infrastructure is integrated by the Phase 10 Worker and Scheduler runtimes. The CLI supports priority and delayed submission. Worker retry disposition writes durable scheduler state atomically, and the Scheduler process handles due release and expired claim recovery. Production runtime startup is still explicit per process; there is no combined process mode or automatic cross-process supervisor.
 
 The CLI API command does not start a Worker or SchedulerPoller. Those runtimes, authenticated deployment controls, and deployment packaging remain Phase 10 or future work.

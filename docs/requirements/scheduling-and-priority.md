@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Define JobStream's numeric priority and durable delayed-scheduling contracts. The contracts below describe the infrastructure currently implemented in Phase 8; Worker retry integration, CLI options, and automatic poller lifecycle remain deferred.
+Define JobStream's numeric priority and durable delayed-scheduling contracts. These requirements originated in Phase 8. Phase 10 later integrated claim-aware Worker retries with durable scheduling, added CLI priority/delay options, and introduced the independent Scheduler runtime.
 
 ## Functional requirements
 
@@ -60,8 +60,7 @@ Define JobStream's numeric priority and durable delayed-scheduling contracts. Th
 | `jobstream:job:<jobId>` | String | Authoritative serialized Job record |
 | `jobstream:status:<STATUS>` | Set | Secondary JobId status index |
 
-## Deferred integrations
+## Remaining deferred work
 
-1. Connecting Worker retry backoff to durable `RedisJobScheduler` storage.
-2. Adding priority and delay submission flags to the CLI.
-3. Production bootstrap and automatic scheduler poller lifecycle management.
+- Automatic scheduler process supervision/restart policy beyond the supplied runtime and deployment configuration.
+- Cron and recurring scheduling.

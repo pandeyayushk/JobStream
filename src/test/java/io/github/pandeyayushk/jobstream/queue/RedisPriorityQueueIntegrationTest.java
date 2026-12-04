@@ -34,7 +34,7 @@ class RedisPriorityQueueIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        client = RedisClient.create("redis://localhost:6379");
+        client = RedisClient.create(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri());
         serializer = new JacksonJobSerializer();
         repository = new RedisJobRepository(client, serializer);
         queue = new RedisJobQueue(client);

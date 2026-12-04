@@ -1,10 +1,10 @@
 # Phase 9 — Observability & HTTP API
 
-**Status: Phase 9 implementation complete.** The executable JAR includes an `api` subcommand, Redis-backed management routes, startup queue backfill, and JSON metrics. Phase 10 deployment/runtime work and the explicitly deferred Phase 8 integrations remain future work.
+**Status: Phase 9 implementation complete.** The executable JAR includes an `api` subcommand, Redis-backed management routes, startup queue backfill, and JSON metrics. This guide records the Phase 9 boundary; Phase 10 later delivered the previously deferred retry/runtime integrations and Docker deployment.
 
 ## Existing capabilities and constraints
 
-Phase 8 provides revision-aware Job persistence and submission, numeric priority queues, durable scheduling, and a bounded scheduler poller. Worker retry backoff remains in-memory and is not connected to `RedisJobScheduler`; the CLI has no priority or delayed-submission flags; and scheduler-poller production bootstrap/lifecycle management is absent. These integrations are outside Phase 9.
+At the end of Phase 9, Worker retry backoff remained in-memory, CLI priority/delay flags were absent, and the scheduler poller had no production process. Phase 10 subsequently implemented durable fenced retry disposition, CLI flags, and a separate Scheduler runtime. These items remain outside the Phase 9 increment.
 
 Existing interfaces: `JobRepository` supports lookup/save/status queries; `QueueCoordinator.submit` returns the committed queued snapshot; `JobQueue` operates on a supplied queue name but cannot enumerate names; `DeadLetterQueue` supports paginated listing and requeue; `WorkerRegistry` provides Redis-backed registration and `listActiveWorkers`; `JobScheduler` and `SchedulerPoller` provide storage and bounded release without runtime wiring.
 

@@ -31,8 +31,8 @@ class InteractiveShellTest {
 
     @BeforeEach
     void setUp() {
-        redis = RedisClient.create("redis://localhost:6379");
-        redis.flushDB();
+        redis = RedisClient.create(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri());
+        io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.clearTestDatabase(redis);
         queue = new RedisJobQueue(redis);
         deadLetterQueue = new RedisDeadLetterQueue(redis, new JacksonJobSerializer());
         originalOut = System.out;
@@ -43,7 +43,7 @@ class InteractiveShellTest {
     @AfterEach
     void tearDown() {
         System.setOut(originalOut);
-        redis.flushDB();
+        io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.clearTestDatabase(redis);
         redis.close();
     }
 
@@ -54,7 +54,8 @@ class InteractiveShellTest {
 
         String text = output.toString(StandardCharsets.UTF_8);
         assertTrue(text.contains("JOBSTREAM"));
-        assertTrue(text.contains("Connected to Redis at localhost:6379"));
+        assertTrue(text.contains("Connected to Redis at "
+                + io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.hostAndPort()));
         assertTrue(text.contains("submit <type> <json>"));
         assertTrue(text.contains("Type 'help'"));
     }

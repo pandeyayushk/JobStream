@@ -19,14 +19,14 @@ public class RedisJobQueueTest {
 
     @BeforeEach
     void rememberExistingRegistryEntries() {
-        try (RedisClient client = RedisClient.create("redis://localhost:6379")) {
+        try (RedisClient client = RedisClient.create(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri())) {
             registeredBeforeTest = client.smembers(REDIS_KEY);
         }
     }
 
     @AfterEach
     void removeQueueDataCreatedByTest() {
-        try (RedisClient client = RedisClient.create("redis://localhost:6379")) {
+        try (RedisClient client = RedisClient.create(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri())) {
             Set<String> current = new HashSet<>(client.smembers(REDIS_KEY));
             current.removeAll(registeredBeforeTest);
             for (String queueName : current) {
@@ -42,7 +42,7 @@ public class RedisJobQueueTest {
     @Test
     public void enqueueAndDequeuePreservesFifoOrder() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         RedisJobQueue redisJobQueue = new RedisJobQueue(client);
@@ -65,7 +65,7 @@ public class RedisJobQueueTest {
     @Test
     public void dequeueReturnsEmptyAfterTimeout(){
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         RedisJobQueue redisJobQueue = new RedisJobQueue(client);
@@ -81,7 +81,7 @@ public class RedisJobQueueTest {
     @Test
     public void dequeueNonBlockingReturnsEmptyForEmptyQueue() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         RedisJobQueue redisJobQueue = new RedisJobQueue(client);
@@ -95,7 +95,7 @@ public class RedisJobQueueTest {
     @Test
     public void sizeReturnsNumberOfQueuedJobs() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         RedisJobQueue redisJobQueue = new RedisJobQueue(client);
@@ -119,7 +119,7 @@ public class RedisJobQueueTest {
     @Test
     public void peekReturnsRequestedJobsWithoutRemovingThem() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         RedisJobQueue redisJobQueue = new RedisJobQueue(client);
@@ -142,7 +142,7 @@ public class RedisJobQueueTest {
     @Test
     public void peekReturnsAllAvailableJobsWhenCountExceedsQueueSize() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         RedisJobQueue redisJobQueue = new RedisJobQueue(client);
@@ -163,7 +163,7 @@ public class RedisJobQueueTest {
     @Test
     public void namedQueuesAreIndependent() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         RedisJobQueue redisJobQueue = new RedisJobQueue(client);
@@ -187,7 +187,7 @@ public class RedisJobQueueTest {
     @Test
     public void enqueueRejectsNullJobId() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         RedisJobQueue redisJobQueue = new RedisJobQueue(client);
@@ -202,7 +202,7 @@ public class RedisJobQueueTest {
     @Test
     public void queueOperationsRejectNullQueueName() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         RedisJobQueue redisJobQueue = new RedisJobQueue(client);
@@ -236,7 +236,7 @@ public class RedisJobQueueTest {
     @Test
     public void queueOperationsRejectBlankQueueName() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         RedisJobQueue redisJobQueue = new RedisJobQueue(client);
@@ -270,7 +270,7 @@ public class RedisJobQueueTest {
     @Test
     public void dequeueRejectsInvalidTimeout() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         RedisJobQueue redisJobQueue = new RedisJobQueue(client);
@@ -295,7 +295,7 @@ public class RedisJobQueueTest {
     @Test
     public void peekRejectsNegativeCount() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         RedisJobQueue redisJobQueue = new RedisJobQueue(client);
@@ -310,7 +310,7 @@ public class RedisJobQueueTest {
     @Test
     public void peekWithZeroCountReturnsEmptyWithoutRemovingJobs() {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         RedisJobQueue redisJobQueue = new RedisJobQueue(client);
@@ -358,7 +358,7 @@ public class RedisJobQueueTest {
     @Test
     public void concurrentConsumersDequeueEachJobExactlyOnce() throws ExecutionException, InterruptedException {
         RedisClient client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
         RedisJobQueue redisJobQueue=new RedisJobQueue(client);
         String queueName = "concurrent-test-" + UUID.randomUUID();

@@ -44,9 +44,9 @@ class MultiWorkerClaimIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        inspector = RedisClient.create("redis://localhost:6379");
-        clientA = RedisClient.create("redis://localhost:6379");
-        clientB = RedisClient.create("redis://localhost:6379");
+        inspector = RedisClient.create(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri());
+        clientA = RedisClient.create(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri());
+        clientB = RedisClient.create(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri());
         serializer = new JacksonJobSerializer();
     }
 

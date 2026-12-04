@@ -51,7 +51,7 @@ class PriorityWorkerIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        client = RedisClient.create("redis://localhost:6379");
+        client = RedisClient.create(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri());
         queueName = "worker-priority-" + UUID.randomUUID();
         JacksonJobSerializer serializer = new JacksonJobSerializer();
         repository = new RedisJobRepository(client, serializer);

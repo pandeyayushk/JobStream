@@ -99,7 +99,9 @@ class ApiCommandIntegrationTest {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
             Future<Integer> result = executor.submit(() -> commandLine.execute(
-                    "--host", "localhost", "--port", "6379", "api", "--bind-address", "0.0.0.0",
+                    "--host", "localhost", "--port",
+                    Integer.toString(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort()),
+                    "api", "--bind-address", "0.0.0.0",
                     "--api-port", "0", "--allow-remote"));
             assertTrue(command.awaitStarted(10, TimeUnit.SECONDS));
             int port = command.currentBoundPort();
@@ -131,7 +133,8 @@ class ApiCommandIntegrationTest {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
             Future<Integer> result = executor.submit(
-                    () -> commandLine.execute("--host", "localhost", "--port", "6379", "api",
+                    () -> commandLine.execute("--host", "localhost", "--port",
+                            Integer.toString(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort()), "api",
                             "--bind-address", "127.0.0.1", "--api-port", "0")
             );
             assertTrue(command.awaitStarted(10, TimeUnit.SECONDS), "API command did not start");
@@ -159,12 +162,13 @@ class ApiCommandIntegrationTest {
         String priorityName = "priority-" + suffix;
         String legacyKey = "jobstream:queue:" + legacyName;
         String priorityKey = "jobstream:priority-queue:" + priorityName;
-        try (RedisClient redis = RedisClient.create("redis://localhost:6379")) {
+        try (RedisClient redis = RedisClient.create(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri())) {
             redis.lpush(legacyKey, "legacy-entry");
             redis.zadd(priorityKey, 0, "priority-entry");
             redis.srem(QUEUE_REGISTRY_KEY, legacyName, priorityName);
 
-            CliContext context = new CliContext(new RedisConfig("localhost", 6379, null));
+            CliContext context = new CliContext(new RedisConfig("localhost",
+                    io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort(), null));
             try {
                 var server = context.startApiServer(new ApiConfig("127.0.0.1", 0,
                         ApiConfig.DEFAULT_MAX_REQUEST_BODY_BYTES, 2, 16));
@@ -202,7 +206,8 @@ class ApiCommandIntegrationTest {
 
     @Test
     void contextClosesOwnedApiServerBeforeItsRedisCompositionAndIsIdempotent() {
-        CliContext context = new CliContext(new RedisConfig("localhost", 6379, null));
+        CliContext context = new CliContext(new RedisConfig("localhost",
+                io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort(), null));
         var server = context.startApiServer(new ApiConfig("127.0.0.1", 0,
                 ApiConfig.DEFAULT_MAX_REQUEST_BODY_BYTES, 2, 16));
 

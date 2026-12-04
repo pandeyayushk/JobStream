@@ -27,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class JobCommandIntegrationTest {
 
-    private static final String REDIS_URI = "redis://localhost:6379";
+    private static final String REDIS_URI = io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisUri();
 
     private RedisClient client;
     private JobRepository jobRepository;

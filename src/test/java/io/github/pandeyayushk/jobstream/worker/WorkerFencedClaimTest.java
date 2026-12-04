@@ -150,6 +150,7 @@ class WorkerFencedClaimTest {
         try {
             assertTrue(executorStarted.await(2, TimeUnit.SECONDS));
             assertTrue(claims.renewAttempted.await(2, TimeUnit.SECONDS));
+            if (!renewalSucceeds) awaitCompletedTasks(renewalPool.get(), 1);
         } finally {
             finishExecution.countDown();
         }
@@ -202,6 +203,13 @@ class WorkerFencedClaimTest {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
         while (!pool.getQueue().isEmpty() && System.nanoTime() < deadline) Thread.yield();
         assertTrue(pool.getQueue().isEmpty(), "periodic lease renewal should be cancelled after the Job ends");
+    }
+
+    private static void awaitCompletedTasks(ScheduledThreadPoolExecutor pool, long expected) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (pool.getCompletedTaskCount() < expected && System.nanoTime() < deadline) Thread.yield();
+        assertTrue(pool.getCompletedTaskCount() >= expected,
+                "lease renewal task did not finish processing the ownership loss");
     }
 
     private static final class FakeClaimStore implements JobClaimStore {

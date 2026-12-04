@@ -21,7 +21,7 @@ class RedisWorkerRegistryTest {
     @BeforeEach
     void setUp() {
         client = RedisClient.builder()
-                .hostAndPort("localhost", 6379)
+                .hostAndPort(io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisHost(), io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.redisPort())
                 .build();
 
         registry = new RedisWorkerRegistry(
@@ -32,7 +32,7 @@ class RedisWorkerRegistryTest {
 
     @AfterEach
     void tearDown() {
-        client.flushDB();
+        io.github.pandeyayushk.jobstream.testutil.RedisTestSupport.clearTestDatabase(client);
     }
 
     @Test

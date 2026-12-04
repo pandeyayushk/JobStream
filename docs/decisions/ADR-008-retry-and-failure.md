@@ -1,6 +1,6 @@
 # ADR-008: Retry, Failure Handling, and Dead-Letter Queue
 
-- **Status:** Accepted; implemented in Phase 6
+- **Status:** Accepted; Phase 6 behavior implemented, with the production Worker retry path superseded/extended by Phase 10's fenced durable disposition
 - **Date:** 2026-09-29
 
 ## Context
@@ -25,9 +25,9 @@ The system needs explicit retry state and policy, failure diagnostics that survi
 
 Fixed delay returns its configured non-negative duration. Exponential delay computes `min(baseBackoffMillis * 2^retryCount, maxBackoffMillis)`, then applies a random multiplier in `[0.5, 1.5)` and rounds to milliseconds. Because jitter follows the cap, the final duration can exceed `maxBackoff`; the maximum bounds only the pre-jitter value.
 
-### Worker non-blocking retry scheduling
+### Original Phase 6 Worker non-blocking retry scheduling
 
-Worker records failure, evaluates policy, persists `RETRYING`, and schedules requeue work on its separate scheduled executor. When due, the task reloads the Job, verifies it is still `RETRYING`, saves `QUEUED`, and enqueues its ID. A processing thread does not wait for the retry delay. This is an in-memory schedule, not durable delayed scheduling.
+The original Phase 6 Worker recorded failure, evaluated policy, persisted `RETRYING`, and scheduled requeue work on its separate scheduled executor. When due, the task reloaded the Job, verified it was still `RETRYING`, saved `QUEUED`, and enqueued its ID. A processing thread did not wait for the retry delay. This legacy non-claim construction path uses an in-memory schedule, not durable delayed scheduling. Production `worker run` uses the Phase 10 claim-aware atomic retry disposition and Scheduler-owned durable due release.
 
 ### DLQ design and Redis storage model
 
@@ -41,21 +41,21 @@ Moving a failed Job to the DLQ persists `DEAD`, updates status indexes, and push
 
 ### Phase 6 and Phase 8 boundary
 
-Phase 6 owns retry policy, retry state, in-memory scheduled retry execution, failure handling, DLQ, and manual requeue. Phase 8 implements numeric priority queues, persistent delayed scheduling using Redis Sorted Sets (ZSET), revision safety, and atomic poller release. Worker retry backoff has not been connected to the durable scheduler; pending Worker-local delay timers still do not survive restart.
+Phase 6 introduced retry policy/state, an in-memory scheduled retry path, failure handling, DLQ, and manual requeue. Phase 8 implemented numeric priority queues, persistent delayed scheduling using Redis Sorted Sets (ZSET), revision safety, and atomic poller release. Phase 10 later added a claim-aware production path that commits retry state and scheduler indexes atomically and uses the Scheduler process for due release. Only the legacy Worker construction path retains a Worker-local timer.
 
 ## Consequences
 
 - Retry attempt history and last failure diagnostics travel with the persisted Job through Jackson serialization.
 - Processing capacity remains available while retry delay elapses.
 - Exhausted/non-retryable failures remain inspectable in Redis and can be manually requeued.
-- A process restart can lose retries waiting in the in-memory scheduler; the durable scheduler exists but Worker retry integration remains deferred.
+- A process restart can lose retries waiting in the legacy in-memory scheduler. The production claim-aware retry path is durable after its atomic disposition commits.
 - The DLQ move/requeue scripts update Job state, status indexes, and queue/list references atomically.
 
 ## Known limitations and future work
 
-- Pending retries held in the Worker-local scheduler are not durable. Durable scheduling is available through Phase 8 infrastructure but is not wired to Worker backoff.
+- Pending retries held by the legacy non-claim Worker path are not durable. Production `worker run` uses the atomic Phase 10 retry disposition.
 - Revision-based Job writes reject stale snapshots, but do not provide Worker leases or an atomic `QUEUED -> PROCESSING` claim protocol.
-- Phase 8 Worker retry wiring and priority/delay CLI options remain deferred; HTTP API work remains planned for Phase 9.
+- Claim-aware durable retry, priority/delay CLI options, and HTTP API work were delivered in later Phase 10/Phase 9 increments respectively.
 
 ## Alternatives considered
 

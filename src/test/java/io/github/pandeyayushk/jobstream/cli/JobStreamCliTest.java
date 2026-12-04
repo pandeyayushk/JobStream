@@ -16,7 +16,7 @@ class JobStreamCliTest {
 
     @Test
     void usesDefaultRedisConfiguration() {
-        JobStreamCli cli = new JobStreamCli();
+        JobStreamCli cli = new JobStreamCli(java.util.Map.of());
 
         int exitCode = JobStreamCli.createCommandLine(cli).execute();
 

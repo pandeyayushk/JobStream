@@ -98,6 +98,35 @@ For authenticated API access, read the token from the local secret file in a she
 
 Redis persistence uses AOF with `appendfsync everysec` in the named `redis_data` volume. This improves restart durability but is not a backup, replication, or a guarantee against host/volume loss. Establish and test an independent backup/restore procedure.
 
+### Operator-managed backup and restore
+
+The repository does not automate backups. For a consistent offline archive, stop API, Scheduler, Worker (if enabled), and Redis first. Identify the volume name from `docker volume ls` (the default Compose project uses `jobstream_redis_data`; a project selected with `-p` has that project prefix), then archive its contents to a protected host backup directory:
+
+```sh
+mkdir -p backups
+docker compose stop api scheduler worker redis
+docker run --rm -v jobstream_redis_data:/data:ro -v "$PWD/backups:/backup" redis:8.10.3-alpine tar -czf /backup/jobstream-redis-data.tar.gz -C /data .
+```
+
+PowerShell equivalent (substitute the actual volume name if a different Compose project was used):
+
+```powershell
+New-Item -ItemType Directory -Force backups | Out-Null
+docker compose stop api scheduler worker redis
+docker run --rm -v jobstream_redis_data:/data:ro -v "${PWD}/backups:/backup" redis:8.10.3-alpine tar -czf /backup/jobstream-redis-data.tar.gz -C /data .
+```
+
+Restart with `docker compose start redis api scheduler` and add Worker only when its plugin is available. Protect and copy the archive off-host according to the operator's retention policy; the archive may contain all persisted Job payloads and metadata.
+
+For restore, preserve the original volume. Create a new, empty volume, extract the archive into it using the same pinned Redis image, and validate it in an isolated staging Compose project before any cutover:
+
+```sh
+docker volume create jobstream-restore-redis-data
+docker run --rm -v jobstream-restore-redis-data:/data -v "$PWD/backups:/backup:ro" redis:8.10.3-alpine sh -c 'cd /data && tar -xzf /backup/jobstream-redis-data.tar.gz'
+```
+
+Point a staging Compose override's `redis_data` volume at `jobstream-restore-redis-data` (external volume), start only the staging Redis, and verify its authenticated health plus expected application records before routing application processes to it. Keep the source volume and backup unchanged until the operator accepts the staged restore. A restore is an operator-managed recovery action, not an automatic failover mechanism.
+
 API, scheduler, and Worker receive SIGTERM directly as the Java process. API stops the HTTP server and closes its owned Redis composition. Scheduler avoids interrupting an active poll and its bounded close can report a timeout while leaving Redis open until the daemon poll finishes. Worker stops new claims and drains using one global configured deadline; the Compose grace period defaults to 75 seconds with a 60-second Worker deadline. Scheduler's 6-minute grace exceeds its maximum five-minute bounded shutdown wait. A forced SIGKILL after grace expiry cannot run JVM hooks or guarantee graceful settlement.
 
 Use `docker compose stop` to stop services while retaining state. `docker compose down` removes containers and networks but retains the named `redis_data` volume. **`docker compose down -v` deletes the Redis data volume and all persisted Jobs/queue/scheduler state; do not run it except when intentional data destruction is approved.**
